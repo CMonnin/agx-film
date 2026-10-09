@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# filmscan — scanimage presets for the Epson V750 (epson2 backend).
+#
+# Frames are scanned raw (Positive Film, no inversion) as 16-bit TIFF;
+# invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
+#
+# Usage:
+#   filmscan preview                 low-res scan of the holder area -> preview.png
+#   filmscan preview-bed             same, whole 8x10 bed (for contact sheets)
+#   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
+#   filmscan areas                   list saved areas
+#   filmscan save-area NAME L,T,W,H  save an area (mm, measured from preview)
+#
+# Presets:
+#   contact         8x10 bed, colour 16-bit, 600 dpi
+#   contact-bw      8x10 bed, gray 16-bit, 600 dpi
+#   contact-full    8x10 bed, colour 16-bit, 2400 dpi (~2.7 GB, slow)
+#   contact-full-bw 8x10 bed, gray 16-bit, 2400 dpi (~0.9 GB, slow)
+#   35-colour       holder, colour 16-bit, 3200 dpi
+#   35-bw           holder, gray 16-bit, 3200 dpi
+#   120-colour      holder, colour 16-bit, 2400 dpi
+#   120-bw          holder, gray 16-bit, 2400 dpi
+#
+# Output: $HOME/film_scans/<date>_<roll>/<preset>_NN.tif  (+ scan.log)
+# Contact presets also write <name>_positive.tif/.jpg via filmscan-positive.
+# Env: FILMSCAN_DIR overrides the output root.
+
+set -euo pipefail
+
+OUT_ROOT=${FILMSCAN_DIR:-$HOME/film_scans}
+AREAS_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan/areas
+PREVIEW_DPI=75
+
+die() { echo "filmscan: $*" >&2; exit 1; }
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
+
+find_device() {
+    local d
+    d=$(scanimage -L 2>/dev/null | sed -n "s/^device \`\(epson2:[^']*\)'.*/\1/p" | head -1)
+    [[ -n $d ]] || die "no epson2 scanner found (is it on and plugged in?)"
+    echo "$d"
+}
+
+# Resolve --area value: either a saved name or L,T,W,H in mm.
+resolve_area() {
+    local a=$1
+    if [[ $a =~ ^[0-9.]+,[0-9.]+,[0-9.]+,[0-9.]+$ ]]; then
+        echo "$a"
+    else
+        [[ -f $AREAS_FILE ]] || die "no saved areas; use 'filmscan save-area'"
+        local v
+        v=$(sed -n "s/^$a=//p" "$AREAS_FILE" | tail -1)
+        [[ -n $v ]] || die "unknown area '$a' (see 'filmscan areas')"
+        echo "$v"
+    fi
+}
+
+cmd=${1:-}
+[[ -n $cmd ]] || usage 1
+shift
+
+case $cmd in
+    -h|--help|help) usage ;;
+    areas)
+        [[ -f $AREAS_FILE ]] && cat "$AREAS_FILE" || echo "(none saved)"
+        exit 0 ;;
+    save-area)
+        [[ $# -eq 2 ]] || die "usage: filmscan save-area NAME L,T,W,H"
+        [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "area name: letters, digits, - and _ only"
+        resolve_area "$2" >/dev/null
+        mkdir -p "$(dirname "$AREAS_FILE")"
+        touch "$AREAS_FILE"
+        sed -i "/^$1=/d" "$AREAS_FILE"
+        echo "$1=$2" >> "$AREAS_FILE"
+        echo "saved $1=$2"
+        exit 0 ;;
+    preview|preview-bed)
+        dev=$(find_device)
+        src="Transparency Unit"; [[ $cmd == preview-bed ]] && src=TPU8x10
+        out=${1:-preview.png}
+        echo "scanning $src at ${PREVIEW_DPI} dpi -> $out"
+        scanimage -d "$dev" --source "$src" --film-type "Positive Film" \
+            --mode Color --depth 8 --resolution $PREVIEW_DPI \
+            --format=png --progress -o "$out"
+        echo "pixel -> mm: multiply by $(awk "BEGIN{printf \"%.4f\", 25.4/$PREVIEW_DPI}")"
+        exit 0 ;;
+esac
+
+# --- scan presets ---
+case $cmd in
+    contact)    src=TPU8x10;             mode=Color; dpi=600 ;;
+    contact-bw) src=TPU8x10;             mode=Gray;  dpi=600 ;;
+    contact-full)    src=TPU8x10;        mode=Color; dpi=2400 ;;
+    contact-full-bw) src=TPU8x10;        mode=Gray;  dpi=2400 ;;
+    35-colour)  src="Transparency Unit"; mode=Color; dpi=3200 ;;
+    35-bw)      src="Transparency Unit"; mode=Gray;  dpi=3200 ;;
+    120-colour) src="Transparency Unit"; mode=Color; dpi=2400 ;;
+    120-bw)     src="Transparency Unit"; mode=Gray;  dpi=2400 ;;
+    *) die "unknown preset '$cmd' (try --help)" ;;
+esac
+
+roll=${1:-}
+[[ -n $roll ]] || die "missing roll name, e.g. filmscan $cmd hp5-roll03"
+shift
+
+area="" full=0 extra=()
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --area) area=$(resolve_area "${2:?--area needs a value}"); shift 2 ;;
+        --full) full=1; shift ;;
+        --) shift; extra=("$@"); break ;;
+        *) die "unknown option '$1'" ;;
+    esac
+done
+
+# Holder presets at full area are multi-GB; require an explicit area.
+if [[ -z $area && $src != TPU8x10 && $full -eq 0 ]]; then
+    die "frame presets need --area (or --full for the whole holder, ~2-4 GB). Run 'filmscan preview' to measure."
+fi
+
+area_args=()
+if [[ -n $area ]]; then
+    IFS=, read -r l t w h <<< "$area"
+    area_args=(-l "$l" -t "$t" -x "$w" -y "$h")
+fi
+
+dir="$OUT_ROOT/$(date +%F)_$roll"
+mkdir -p "$dir"
+n=1
+while [[ -e $(printf '%s/%s_%02d.tif' "$dir" "$cmd" "$n") ]]; do ((n++)); done
+out=$(printf '%s/%s_%02d.tif' "$dir" "$cmd" "$n")
+
+dev=$(find_device)
+args=(-d "$dev" --source "$src" --film-type "Positive Film"
+      --mode "$mode" --depth 16 --resolution "$dpi"
+      "${area_args[@]}" "${extra[@]}" --format=tiff --progress -o "$out")
+
+echo "$cmd: $src, $mode 16-bit, ${dpi} dpi${area:+, area $area} -> $out"
+printf '%s  scanimage' "$(date '+%F %T')" >> "$dir/scan.log"
+printf ' %q' "${args[@]}" >> "$dir/scan.log"
+echo >> "$dir/scan.log"
+
+if ! scanimage "${args[@]}"; then
+    rm -f "$out"
+    die "scan failed"
+fi
+echo "done: $out"
+
+# Contact sheets also get an inverted positive (TIFF + JPEG) for viewing.
+if [[ $src == TPU8x10 ]]; then
+    filmscan-positive "$out" || echo "filmscan: positive conversion failed (raw scan kept)" >&2
+fi
