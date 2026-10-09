@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Invert a raw 16-bit negative scan into a levelled positive.
+
+Usage: filmscan-positive SCAN.tif [--flip]
+
+Writes SCAN_positive.tif (16-bit) and SCAN_positive.jpg (2400 px) next to it.
+Per channel: the black point is the film base (brightest film, ignoring empty
+bed at >= BED), the white point is the densest highlights (0.5th percentile).
+Per-channel levels also neutralise the orange mask on colour negatives.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+BED = 65000          # pixels at/above this are treated as empty bed (no film)
+BASE_PCT = 99.5      # film-base percentile among film pixels
+DMAX_PCT = 0.5       # densest-highlight percentile
+
+
+def vips(*args):
+    subprocess.run(["vips", *map(str, args)], check=True,
+                   env={**os.environ, "VIPS_WARNING": "0"}, stderr=subprocess.DEVNULL)
+
+
+def header(path, field):
+    return subprocess.run(["vipsheader", "-f", field, path], check=True,
+                          capture_output=True, text=True,
+                          env={**os.environ, "VIPS_WARNING": "0"}).stdout.strip()
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flip = "--flip" in sys.argv
+    if len(args) != 1:
+        sys.exit(__doc__)
+    src = args[0]
+    w, h, bands = (int(header(src, f)) for f in ("width", "height", "bands"))
+    if "USHORT" not in header(src, "format").upper():
+        sys.exit("filmscan-positive: expected a 16-bit scan")
+
+    stem = os.path.splitext(src)[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = os.path.join(tmp, "in.raw")
+        vips("rawsave", src, raw)
+        img = np.fromfile(raw, dtype=np.uint16).reshape(h, w, bands)
+
+        out = np.empty_like(img)
+        for b in range(bands):
+            ch = img[..., b]
+            film = ch[ch < BED]
+            base = np.percentile(film, BASE_PCT) if film.size > ch.size * 0.01 else 65535
+            dmax = np.percentile(ch, DMAX_PCT)
+            scaled = (base - ch.astype(np.float32)) / max(base - dmax, 1)
+            out[..., b] = (np.clip(scaled, 0, 1) * 65535).astype(np.uint16)
+            print(f"band {b}: base={base:.0f} dmax={dmax:.0f}")
+        if flip:
+            out = out[:, ::-1]
+
+        oraw = os.path.join(tmp, "out.raw")
+        np.ascontiguousarray(out).tofile(oraw)
+        interp = "grey16" if bands == 1 else "rgb16"
+        ov = os.path.join(tmp, "out.v")
+        vips("rawload", oraw, ov, w, h, bands, "--format", "ushort", "--interpretation", interp)
+        vips("tiffsave", ov, f"{stem}_positive.tif", "--compression", "deflate")
+        vips("thumbnail", f"{stem}_positive.tif", f"{stem}_positive.jpg[Q=90]", 2400)
+    print(f"wrote {stem}_positive.tif and .jpg")
+
+
+if __name__ == "__main__":
+    main()
