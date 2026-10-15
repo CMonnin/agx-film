@@ -5,7 +5,10 @@ Scans land on `~/film_scans/<date>_<roll>/`.
 
 - `filmscan`: `scanimage` presets (contact sheets, frames, preview). Run `filmscan --help`.
 - `filmscan-positive`: inverts a raw 16-bit negative scan into a levelled positive TIFF + JPEG.
-  Contact presets run it automatically.
+  Contact presets run it automatically. Levels are set once for the whole image: the black point is
+  the film base (65535 if the base clips like the empty bed), and the white point is the densest film,
+  ignoring the empty bed and opaque holder or tape (< 256). Frames that differ a lot in exposure need
+  a per-frame scan for good levels.
 
 When a scan finishes or fails, `filmscan` shows a desktop popup via `notify-send` (dunst on bspwm).
 The success popup includes how long the scan took. Contact presets notify after the positive conversion finishes.

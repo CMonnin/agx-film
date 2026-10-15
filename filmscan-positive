@@ -5,7 +5,9 @@ Usage: filmscan-positive SCAN.tif [--flip]
 
 Writes SCAN_positive.tif (16-bit) and SCAN_positive.jpg (2400 px) next to it.
 Per channel: the black point is the film base (brightest film, ignoring empty
-bed at >= BED), the white point is the densest highlights (0.5th percentile).
+bed at >= BED), the white point is the densest highlights (0.5th percentile of
+film, ignoring opaque holder/tape below OPAQUE). If the film base itself is
+clipped (reads like the empty bed), the black point is the sensor maximum.
 Per-channel levels also neutralise the orange mask on colour negatives.
 """
 import os
@@ -18,6 +20,8 @@ import numpy as np
 BED = 65000          # pixels at/above this are treated as empty bed (no film)
 BASE_PCT = 99.5      # film-base percentile among film pixels
 DMAX_PCT = 0.5       # densest-highlight percentile
+CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
+OPAQUE = 256         # pixels below this are holder/tape/marker, not image
 
 
 def vips(*args):
@@ -50,12 +54,18 @@ def main():
         out = np.empty_like(img)
         for b in range(bands):
             ch = img[..., b]
-            film = ch[ch < BED]
-            base = np.percentile(film, BASE_PCT) if film.size > ch.size * 0.01 else 65535
-            dmax = np.percentile(ch, DMAX_PCT)
+            film = ch[(ch < BED) & (ch >= OPAQUE)]
+            if film.size < ch.size * 0.01:
+                sys.exit(f"filmscan-positive: band {b}: almost no film found")
+            base = np.percentile(film, BASE_PCT)
+            if base >= CLIPPED:
+                base = 65535
+            dmax = np.percentile(film, DMAX_PCT)
             scaled = (base - ch.astype(np.float32)) / max(base - dmax, 1)
             out[..., b] = (np.clip(scaled, 0, 1) * 65535).astype(np.uint16)
-            print(f"band {b}: base={base:.0f} dmax={dmax:.0f}")
+            opaque = (ch < OPAQUE).mean() * 100
+            print(f"band {b}: base={base:.0f} dmax={dmax:.0f} (ignored: "
+                  f"{(ch >= BED).mean() * 100:.1f}% bed, {opaque:.1f}% opaque)")
         if flip:
             out = out[:, ::-1]
 
