@@ -32,6 +32,8 @@ AREAS_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan/areas
 PREVIEW_DPI=75
 
 die() { echo "filmscan: $*" >&2; exit 1; }
+# Desktop popup (dunst under bspwm); silently skipped if unavailable.
+notify() { command -v notify-send >/dev/null && notify-send -a filmscan "$@" 2>/dev/null || true; }
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
 
 find_device() {
@@ -140,13 +142,21 @@ printf '%s  scanimage' "$(date '+%F %T')" >> "$dir/scan.log"
 printf ' %q' "${args[@]}" >> "$dir/scan.log"
 echo >> "$dir/scan.log"
 
+SECONDS=0
 if ! scanimage "${args[@]}"; then
     rm -f "$out"
+    notify -u critical "Scan failed" "$cmd $roll"
     die "scan failed"
 fi
 echo "done: $out"
+took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 
 # Contact sheets also get an inverted positive (TIFF + JPEG) for viewing.
 if [[ $src == TPU8x10 ]]; then
-    filmscan-positive "$out" || echo "filmscan: positive conversion failed (raw scan kept)" >&2
+    if ! filmscan-positive "$out"; then
+        echo "filmscan: positive conversion failed (raw scan kept)" >&2
+        notify -u critical "Positive conversion failed" "$(basename "$out") (raw scan kept)"
+        exit 0
+    fi
 fi
+notify "Scan done ($took)" "$roll/$(basename "$out")"

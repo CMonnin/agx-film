@@ -7,10 +7,14 @@ Scans land on `~/film_scans/<date>_<roll>/`.
 - `filmscan-positive`: inverts a raw 16-bit negative scan into a levelled positive TIFF + JPEG.
   Contact presets run it automatically.
 
+When a scan finishes or fails, `filmscan` shows a desktop popup via `notify-send` (dunst on bspwm).
+The success popup includes how long the scan took. Contact presets notify after the positive conversion finishes.
+Previews and argument errors don't notify. Without `notify-send` (e.g. over SSH), it skips the popup.
+
 ## Install
 
 ```sh
-sudo pacman -S sane python-numpy libvips
+sudo pacman -S sane python-numpy libvips libnotify
 ln -s ~/filmscan/filmscan ~/.local/bin/
 ln -s ~/filmscan/filmscan-positive ~/.local/bin/
 ```
