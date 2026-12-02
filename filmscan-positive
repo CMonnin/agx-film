@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Invert a raw 16-bit negative scan into a levelled positive.
 
-Usage: filmscan-positive SCAN.tif [--flip]
+Usage: filmscan-positive SCAN.tif [--flip] [--tiff]
 
-Writes SCAN_positive.tif (16-bit) and SCAN_positive.jpg (2400 px) next to it.
+Writes SCAN_positive.jpg (6000 px proof, Q90) next to it; with --tiff, also
+SCAN_positive.tif (16-bit, full size). The raw scan is the archive: the
+positive TIFF can always be rebuilt from it, so it isn't made by default.
 Per channel: the black point is the film base (brightest film, ignoring empty
 bed at >= BED), the white point is the densest highlights (0.5th percentile of
 film, ignoring opaque holder/tape below OPAQUE). If the film base itself is
@@ -22,6 +24,7 @@ BASE_PCT = 99.5      # film-base percentile among film pixels
 DMAX_PCT = 0.5       # densest-highlight percentile
 CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
 OPAQUE = 256         # pixels below this are holder/tape/marker, not image
+PROOF_PX = 6000      # proof JPEG size, long side
 
 
 def vips(*args):
@@ -38,6 +41,7 @@ def header(path, field):
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flip = "--flip" in sys.argv
+    want_tiff = "--tiff" in sys.argv
     if len(args) != 1:
         sys.exit(__doc__)
     src = args[0]
@@ -74,9 +78,13 @@ def main():
         interp = "grey16" if bands == 1 else "rgb16"
         ov = os.path.join(tmp, "out.v")
         vips("rawload", oraw, ov, w, h, bands, "--format", "ushort", "--interpretation", interp)
-        vips("tiffsave", ov, f"{stem}_positive.tif", "--compression", "deflate")
-        vips("thumbnail", f"{stem}_positive.tif", f"{stem}_positive.jpg[Q=90]", 2400)
-    print(f"wrote {stem}_positive.tif and .jpg")
+        if want_tiff:
+            vips("tiffsave", ov, f"{stem}_positive.tif", "--compression", "deflate")
+        # 8-bit proof: shift 16 -> 8 bit, then shrink to PROOF_PX on the long side.
+        o8 = os.path.join(tmp, "out8.v")
+        vips("cast", ov, o8, "uchar", "--shift")
+        vips("thumbnail", o8, f"{stem}_positive.jpg[Q=90]", PROOF_PX, "--size", "down")
+    print(f"wrote {stem}_positive.jpg" + (" and .tif" if want_tiff else ""))
 
 
 if __name__ == "__main__":

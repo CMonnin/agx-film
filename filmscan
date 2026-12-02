@@ -5,31 +5,44 @@
 # invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
 #
 # Usage:
-#   filmscan preview                 low-res scan of the holder area -> preview.png
-#   filmscan preview-bed             same, whole 8x10 bed (for contact sheets)
+#   filmscan mf --camera C --format F --title T --film S --ei N [--dev D] [--colour] [--no-preview]
+#                                    a medium-format roll: preview check, then full-res bed
+#   filmscan preview                 low-res scan of the whole 8x10 bed -> preview.png
 #   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
 #   filmscan areas                   list saved areas
 #   filmscan save-area NAME L,T,W,H  save an area (mm, measured from preview)
 #
+# mf: format is 645, 6x6, 6x7 or 6x9. Text is lowercased, spaces become '-'.
+#   Scans to <root>/<camera>/<date>_<title>_<format>_<film>_<ei>[_<dev>]/ and
+#   records the roll in roll.json there. A later bed of the same roll (same
+#   camera, title, format and film) goes into the same folder, even on another day.
+#   e.g. filmscan mf --camera rb67 --format 645 --title nov_2026 --film kentmere400 --ei 1600 --dev id11
+#
 # Presets:
 #   contact         8x10 bed, colour 16-bit, 600 dpi
 #   contact-bw      8x10 bed, gray 16-bit, 600 dpi
-#   contact-full    8x10 bed, colour 16-bit, 2400 dpi (~2.7 GB, slow)
-#   contact-full-bw 8x10 bed, gray 16-bit, 2400 dpi (~0.9 GB, slow)
-#   35-colour       holder, colour 16-bit, 3200 dpi
-#   35-bw           holder, gray 16-bit, 3200 dpi
-#   120-colour      holder, colour 16-bit, 2400 dpi
-#   120-bw          holder, gray 16-bit, 2400 dpi
+#   contact-full    8x10 bed, colour 16-bit, 2400 dpi (~2.7 GB raw, slow)
+#   contact-full-bw 8x10 bed, gray 16-bit, 2400 dpi (~0.9 GB raw, ~13 min)
+#   35-colour       frame, colour 16-bit, 3200 dpi
+#   35-bw           frame, gray 16-bit, 3200 dpi
+#   120-colour      frame, colour 16-bit, 2400 dpi
+#   120-bw          frame, gray 16-bit, 2400 dpi
 #
-# Output: $HOME/film_scans/<date>_<roll>/<preset>_NN.tif  (+ scan.log)
-# Contact presets also write <name>_positive.tif/.jpg via filmscan-positive.
-# Env: FILMSCAN_DIR overrides the output root.
+# Film lies directly on the glass (no holder); every preset scans the 8x10 bed.
+# Frame presets need --area, measured in mm from 'filmscan preview'.
+#
+# Output: <root>/<date>_<roll>/<preset>_NN.tif  (+ scan.log)
+# Every raw scan is then recompressed losslessly (deflate, verified bit-exact)
+# and gets a <name>_positive.jpg proof (6000 px) via filmscan-positive.
+# Env: FILMSCAN_DIR overrides the output root ($HOME/film_scans).
 
 set -euo pipefail
 
 OUT_ROOT=${FILMSCAN_DIR:-$HOME/film_scans}
 AREAS_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan/areas
 PREVIEW_DPI=75
+MF_FORMATS="645 6x6 6x7 6x9"
+export VIPS_WARNING=0
 
 die() { echo "filmscan: $*" >&2; exit 1; }
 # Desktop popup (dunst under bspwm); silently skipped if unavailable.
@@ -57,6 +70,36 @@ resolve_area() {
     fi
 }
 
+# Lowercase, spaces -> '-', then only letters, digits, - and _ allowed.
+slug() {
+    local name=$1 v
+    v=$(tr '[:upper:] ' '[:lower:]-' <<< "$2")
+    [[ $v =~ ^[a-z0-9_-]+$ ]] || die "--$name '$2': use letters, digits, - and _ only"
+    echo "$v"
+}
+
+# Rewrite a raw scan with lossless deflate; keep it only if the pixels match.
+compress_raw() {
+    local f=$1 tmp="${1%.tif}.deflate.tmp.tif"
+    vips tiffsave "$f" "$tmp" --compression deflate 2>/dev/null || { rm -f "$tmp"; return 1; }
+    if tiffcmp -t "$f" "$tmp" >/dev/null 2>&1; then
+        mv "$tmp" "$f"
+    else
+        rm -f "$tmp"
+        echo "filmscan: compressed copy of $(basename "$f") differs; kept uncompressed" >&2
+        return 1
+    fi
+}
+
+# Scan the 8x10 bed at preview resolution.
+scan_preview() {
+    local dev=$1 out=$2
+    echo "preview: 8x10 bed at ${PREVIEW_DPI} dpi -> $out"
+    scanimage -d "$dev" --source TPU8x10 --film-type "Positive Film" \
+        --mode Color --depth 8 --resolution $PREVIEW_DPI \
+        --format=png --progress -o "$out"
+}
+
 cmd=${1:-}
 [[ -n $cmd ]] || usage 1
 shift
@@ -77,33 +120,88 @@ case $cmd in
         echo "saved $1=$2"
         exit 0 ;;
     preview|preview-bed)
-        dev=$(find_device)
-        src="Transparency Unit"; [[ $cmd == preview-bed ]] && src=TPU8x10
-        out=${1:-preview.png}
-        echo "scanning $src at ${PREVIEW_DPI} dpi -> $out"
-        scanimage -d "$dev" --source "$src" --film-type "Positive Film" \
-            --mode Color --depth 8 --resolution $PREVIEW_DPI \
-            --format=png --progress -o "$out"
+        scan_preview "$(find_device)" "${1:-preview.png}"
         echo "pixel -> mm: multiply by $(awk "BEGIN{printf \"%.4f\", 25.4/$PREVIEW_DPI}")"
         exit 0 ;;
 esac
 
+dir="" meta="" roll_json=""
+if [[ $cmd == mf ]]; then
+    camera="" format="" title="" film="" ei="" mdev="" colour=0 do_preview=1
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --camera) camera=$(slug camera "${2:?--camera needs a value}"); shift 2 ;;
+            --format) format=${2:?--format needs a value}; shift 2 ;;
+            --title)  title=$(slug title "${2:?--title needs a value}"); shift 2 ;;
+            --film)   film=$(slug film "${2:?--film needs a value}"); shift 2 ;;
+            --ei)     ei=${2:?--ei needs a value}; shift 2 ;;
+            --dev)    mdev=$(slug dev "${2:?--dev needs a value}"); shift 2 ;;
+            --colour|--color) colour=1; shift ;;
+            --no-preview) do_preview=0; shift ;;
+            *) die "mf: unknown option '$1' (try --help)" ;;
+        esac
+    done
+    for v in camera format title film ei; do
+        [[ -n ${!v} ]] || die "mf: --$v is required (try --help)"
+    done
+    [[ " $MF_FORMATS " == *" $format "* ]] || die "mf: --format must be one of: $MF_FORMATS"
+    [[ $ei =~ ^[0-9]+$ ]] || die "mf: --ei must be a number, e.g. 400"
+
+    if [[ $colour -eq 1 ]]; then cmd=contact-full; else cmd=contact-full-bw; fi
+
+    # Same roll scanned before (another bed)? Match camera, title, format, film.
+    mapfile -t found < <(
+        for j in "$OUT_ROOT/$camera"/*/roll.json; do
+            [[ -f $j ]] || continue
+            jq -e --arg t "$title" --arg f "$format" --arg s "$film" \
+                '.title == $t and .format == $f and .film == $s' "$j" >/dev/null && dirname "$j"
+        done)
+    if [[ ${#found[@]} -gt 1 ]]; then
+        die "mf: more than one folder for this roll: ${found[*]}"
+    elif [[ ${#found[@]} -eq 1 ]]; then
+        dir=${found[0]}
+        old=$(jq -r '"\(.ei) \(.dev // "")"' "$dir/roll.json")
+        [[ $old == "$ei $mdev" ]] || die "mf: $dir has ei/dev '$old', not '$ei $mdev'"
+        echo "adding a bed to $dir"
+    else
+        dir="$OUT_ROOT/$camera/$(date +%F)_${title}_${format}_${film}_${ei}${mdev:+_$mdev}"
+    fi
+    roll_json="$dir/roll.json"
+    meta="filmscan camera=$camera format=$format title=$title film=$film ei=$ei dev=${mdev:--}"
+
+    if [[ $do_preview -eq 1 ]]; then
+        pv=$(mktemp --suffix=.png)
+        scan_preview "$(find_device)" "$pv"
+        viewer_pid=""
+        if [[ -n ${DISPLAY:-} ]] && command -v feh >/dev/null; then
+            feh --title "filmscan preview" "$pv" & viewer_pid=$!
+        else
+            echo "preview saved to $pv"
+        fi
+        read -r -p "Strips placed well (not touching edges or each other)? Scan full bed [Y/n] " ans
+        [[ -n $viewer_pid ]] && kill "$viewer_pid" 2>/dev/null || true
+        rm -f "$pv"
+        [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; fix placement and run again"
+    fi
+    set --  # mf takes no roll name; dir is set
+else
+    roll=${1:-}
+    [[ -n $roll ]] || die "missing roll name, e.g. filmscan $cmd hp5-roll03"
+    shift
+fi
+
 # --- scan presets ---
 case $cmd in
-    contact)    src=TPU8x10;             mode=Color; dpi=600 ;;
-    contact-bw) src=TPU8x10;             mode=Gray;  dpi=600 ;;
-    contact-full)    src=TPU8x10;        mode=Color; dpi=2400 ;;
-    contact-full-bw) src=TPU8x10;        mode=Gray;  dpi=2400 ;;
-    35-colour)  src="Transparency Unit"; mode=Color; dpi=3200 ;;
-    35-bw)      src="Transparency Unit"; mode=Gray;  dpi=3200 ;;
-    120-colour) src="Transparency Unit"; mode=Color; dpi=2400 ;;
-    120-bw)     src="Transparency Unit"; mode=Gray;  dpi=2400 ;;
+    contact)         frame=0; mode=Color; dpi=600 ;;
+    contact-bw)      frame=0; mode=Gray;  dpi=600 ;;
+    contact-full)    frame=0; mode=Color; dpi=2400 ;;
+    contact-full-bw) frame=0; mode=Gray;  dpi=2400 ;;
+    35-colour)       frame=1; mode=Color; dpi=3200 ;;
+    35-bw)           frame=1; mode=Gray;  dpi=3200 ;;
+    120-colour)      frame=1; mode=Color; dpi=2400 ;;
+    120-bw)          frame=1; mode=Gray;  dpi=2400 ;;
     *) die "unknown preset '$cmd' (try --help)" ;;
 esac
-
-roll=${1:-}
-[[ -n $roll ]] || die "missing roll name, e.g. filmscan $cmd hp5-roll03"
-shift
 
 area="" full=0 extra=()
 while [[ $# -gt 0 ]]; do
@@ -115,9 +213,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Holder presets at full area are multi-GB; require an explicit area.
-if [[ -z $area && $src != TPU8x10 && $full -eq 0 ]]; then
-    die "frame presets need --area (or --full for the whole holder, ~2-4 GB). Run 'filmscan preview' to measure."
+# Frame presets over the whole bed are multi-GB; require an explicit area.
+if [[ -z $area && $frame -eq 1 && $full -eq 0 ]]; then
+    die "frame presets need --area (or --full for the whole bed, 1-5 GB). Run 'filmscan preview' to measure."
 fi
 
 area_args=()
@@ -126,18 +224,19 @@ if [[ -n $area ]]; then
     area_args=(-l "$l" -t "$t" -x "$w" -y "$h")
 fi
 
-dir="$OUT_ROOT/$(date +%F)_$roll"
+[[ -n $dir ]] || dir="$OUT_ROOT/$(date +%F)_$roll"
 mkdir -p "$dir"
 n=1
 while [[ -e $(printf '%s/%s_%02d.tif' "$dir" "$cmd" "$n") ]]; do ((n++)); done
 out=$(printf '%s/%s_%02d.tif' "$dir" "$cmd" "$n")
+label=${roll:-$(basename "$dir")}
 
 dev=$(find_device)
-args=(-d "$dev" --source "$src" --film-type "Positive Film"
+args=(-d "$dev" --source TPU8x10 --film-type "Positive Film"
       --mode "$mode" --depth 16 --resolution "$dpi"
       "${area_args[@]}" "${extra[@]}" --format=tiff --progress -o "$out")
 
-echo "$cmd: $src, $mode 16-bit, ${dpi} dpi${area:+, area $area} -> $out"
+echo "$cmd: $mode 16-bit, ${dpi} dpi${area:+, area $area} -> $out"
 printf '%s  scanimage' "$(date '+%F %T')" >> "$dir/scan.log"
 printf ' %q' "${args[@]}" >> "$dir/scan.log"
 echo >> "$dir/scan.log"
@@ -145,18 +244,31 @@ echo >> "$dir/scan.log"
 SECONDS=0
 if ! scanimage "${args[@]}"; then
     rm -f "$out"
-    notify -u critical "Scan failed" "$cmd $roll"
+    notify -u critical "Scan failed" "$cmd $label"
     die "scan failed"
 fi
 echo "done: $out"
 took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 
-# Contact sheets also get an inverted positive (TIFF + JPEG) for viewing.
-if [[ $src == TPU8x10 ]]; then
-    if ! filmscan-positive "$out"; then
-        echo "filmscan: positive conversion failed (raw scan kept)" >&2
-        notify -u critical "Positive conversion failed" "$(basename "$out") (raw scan kept)"
-        exit 0
-    fi
+# Record the roll (mf): details in the TIFF and in roll.json.
+if [[ -n $roll_json ]]; then
+    tiffset -s 270 "$meta" "$out" >/dev/null
+    [[ -f $roll_json ]] || jq -n --arg c "$camera" --arg f "$format" --arg t "$title" \
+        --arg s "$film" --argjson e "$ei" --arg d "$mdev" --argjson col "$colour" \
+        '{camera:$c, format:$f, title:$t, film:$s, ei:$e,
+          dev:(if $d == "" then null else $d end), colour:($col == 1), scans:[]}' > "$roll_json"
+    tmpj=$(mktemp)
+    jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" \
+        '.scans += [{file:$file, preset:$p, scanned:$when}]' "$roll_json" > "$tmpj"
+    mv "$tmpj" "$roll_json"
 fi
-notify "Scan done ($took)" "$roll/$(basename "$out")"
+
+echo "compressing raw (lossless) ..."
+compress_raw "$out" || notify -u critical "Compression failed" "$(basename "$out") kept uncompressed"
+
+if ! filmscan-positive "$out"; then
+    echo "filmscan: positive conversion failed (raw scan kept)" >&2
+    notify -u critical "Positive conversion failed" "$(basename "$out") (raw scan kept)"
+    exit 0
+fi
+notify "Scan done ($took)" "$label/$(basename "$out")"

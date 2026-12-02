@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Split a contact scan (film strips on the glass) into one TIFF per frame.
+
+Usage: filmscan-split SCAN.tif [--format F] [--margin MM] [--dry-run]
+                               [--no-positive] [--flip]
+
+  --format F     645, 6x6, 6x7, 6x9 or 35. Default: the format in roll.json
+                 next to the scan (written by 'filmscan mf').
+  --margin MM    border kept around each frame (default 2)
+  --dry-run      only write the overlay, no crops
+  --no-positive  skip the per-frame filmscan-positive conversion
+  --flip         passed to filmscan-positive (film scanned base side up)
+
+Give it the raw negative scan (e.g. contact-full-bw_01.tif), not _positive.
+Strips must run top to bottom (along the long side of the bed), with some bed
+showing between them. Writes SCAN_frames/SCAN_fNN.tif (+ a _positive.jpg proof,
+levelled per frame) and SCAN_split.jpg next to the scan: the bed with the boxes
+drawn in, a filled corner on the first frame of each strip. Frames are numbered
+strip by strip (left to right), top to bottom in each strip.
+
+How it works (on a 100 dpi copy): strips are the columns with image content in
+them. In each strip, the gaps between frames are rows of plain film base
+(the strip's brightest film level). Frames are what's between gaps, padded to the format size;
+runs much longer than a frame (no visible gap) are cut at the frame pitch.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+FORMATS = {  # image area, mm: (across the strip, along the strip)
+    "645": (56, 41.5),
+    "6x6": (56, 56),
+    "6x7": (56, 69.5),
+    "6x9": (56, 84),
+    "35": (24, 36),
+}
+GAP_MM = 4          # nominal gap between frames, for splitting gapless runs
+WORK_DPI = 100      # analysis resolution
+TEX_WIN_MM = 1.5    # window for local texture
+TEX_STD = 1500      # local std (16-bit units) above this counts as image
+DENSE = 0.85        # darker than this fraction of the film base counts as image
+BED = 65000         # at/above this: empty bed (or film base clipped like it)
+GAP_TOL = 0.05      # film base: within this fraction of the strip's base level
+GAP_FRAC = 0.7      # a gap row is at least this much film base (or bed)
+INNER = 0.6         # fraction of the strip width used to find gaps (skips rebate)
+ENV = {**os.environ, "VIPS_WARNING": "0"}
+
+
+def vips(*args):
+    subprocess.run(["vips", *map(str, args)], check=True, env=ENV,
+                   stderr=subprocess.DEVNULL)
+
+
+def header(path, field):
+    return subprocess.run(["vipsheader", "-f", field, path], check=True, env=ENV,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def box_mean(x, r):
+    """Mean over a (2r+1) box (2-D) or window (1-D), edges clamped."""
+    k = 2 * r + 1
+    if x.ndim == 1:
+        p = np.concatenate([[0], np.pad(x, r, mode="edge").cumsum()])
+        return (p[k:] - p[:-k]) / k
+    p = np.pad(x, r + 1, mode="edge").cumsum(0).cumsum(1)
+    s = p[k:, k:] - p[:-k, k:] - p[k:, :-k] + p[:-k, :-k]
+    return s[: x.shape[0], : x.shape[1]] / (k * k)
+
+
+def runs(flags):
+    """[start, end) of each run of True."""
+    d = np.diff(np.concatenate([[0], flags.astype(np.int8), [0]]))
+    return list(zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]))
+
+
+def parse_args(argv):
+    o = {"format": None, "margin": 2.0, "dry": False, "positive": True, "flip": False}
+    pos = []
+    it = iter(argv)
+    for a in it:
+        if a == "--format":
+            o["format"] = next(it, None)
+        elif a == "--margin":
+            o["margin"] = float(next(it, "x"))
+        elif a == "--dry-run":
+            o["dry"] = True
+        elif a == "--no-positive":
+            o["positive"] = False
+        elif a == "--flip":
+            o["flip"] = True
+        elif a in ("-h", "--help"):
+            sys.exit(__doc__)
+        elif a.startswith("--"):
+            sys.exit(f"filmscan-split: unknown option {a}")
+        else:
+            pos.append(a)
+    if len(pos) != 1:
+        sys.exit(__doc__)
+    rj = os.path.join(os.path.dirname(os.path.abspath(pos[0])), "roll.json")
+    if o["format"] is None and os.path.exists(rj):
+        with open(rj) as f:
+            o["format"] = json.load(f).get("format")
+        print(f"format {o['format']} (from roll.json)")
+    if o["format"] not in FORMATS:
+        sys.exit(f"filmscan-split: --format must be one of {', '.join(FORMATS)}")
+    return pos[0], o
+
+
+def frames_in_strip(g, mask, x0, x1, ppmm, across, along):
+    """Frame row ranges (mm) in one strip, plus notes."""
+    cx = (x0 + x1) / 2
+    half = INNER * across * ppmm / 2
+    sl = slice(int(cx - half), int(cx + half))
+    # Film base of this strip: its brightest film, not the bed beyond its
+    # ends (unless the base itself clips like the bed).
+    strip = g[:, sl]
+    film = strip[strip < BED]
+    base = np.percentile(film, 99) if film.size > strip.size * 0.3 else 65535.0
+    # A gap row is mostly plain film base: within GAP_TOL of the base. "Mostly",
+    # so marker writing or a scratch across a gap doesn't hide it. Blank
+    # (unexposed) frames read as base too, so they're skipped like gaps.
+    plain = (np.abs(strip - base) < GAP_TOL * base) | (strip >= BED)  # base or bare bed
+    gap = plain.mean(1) > GAP_FRAC
+    # Ignore specks of "gap" inside frames and of "frame" inside gaps (< 1 mm).
+    r1 = max(1, round(ppmm / 2))
+    gap = box_mean(gap.astype(float), r1) > 0.5
+
+    hmm = len(gap) / ppmm
+    seg = [(a / ppmm, b / ppmm) for a, b in runs(~gap)]
+    # Merge neighbours that only make sense together (a smooth band inside a
+    # frame looks like a gap): merged length still fits one frame.
+    out = []
+    for a, b in seg:
+        if out and b - out[-1][0] <= 1.1 * along and \
+                (out[-1][1] - out[-1][0] < 0.9 * along or b - a < 0.9 * along):
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+
+    frames = []
+    for a, b in out:
+        n = max(1, round((b - a + GAP_MM) / (along + GAP_MM)))
+        if (b - a) < 0.35 * along:  # writing, leader, tape
+            continue
+        step = (b - a + GAP_MM) / n
+        for i in range(n):
+            fa, fb = a + i * step, a + i * step + step - GAP_MM * (n > 1)
+            note = [f"cut 1/{n}"] if n > 1 else []
+            if fb - fa < 0.9 * along:
+                note.append(f"padded {fb - fa:.0f}->{along:.0f}mm")
+                if fa < 1:          # cut off by the top of the scan
+                    fa = fb - along
+                elif fb > hmm - 1:  # ... or the bottom
+                    fb = fa + along
+                else:
+                    c = (fa + fb) / 2
+                    fa, fb = c - along / 2, c + along / 2
+            elif fb - fa > 1.2 * along:
+                note.append(f"long ({fb - fa:.0f}mm), check")
+            frames.append([fa, fb, note])
+
+    # Across the strip: image columns within each frame's rows, else centred.
+    for f in frames:
+        rows = mask[max(0, int(f[0] * ppmm)): int(f[1] * ppmm), x0:x1]
+        cols = np.nonzero(rows.mean(0) > 0.5)[0] if rows.size else []
+        if len(cols) and 0.85 * across <= (cols[-1] - cols[0]) / ppmm <= 1.15 * across:
+            c = (x0 + (cols[0] + cols[-1]) / 2) / ppmm
+        else:
+            c = cx / ppmm
+        f[0:2] = [c - across / 2, f[0], c + across / 2, f[1]]
+    return [(l, t, r, b, ", ".join(n)) for l, t, r, b, n in frames]
+
+
+def main():
+    src, o = parse_args(sys.argv[1:])
+    if src.endswith("_positive.tif"):
+        sys.exit("filmscan-split: give the raw scan, not the _positive one")
+    across, along = FORMATS[o["format"]]
+    W, H, bands = (int(header(src, f)) for f in ("width", "height", "bands"))
+    ppmm_full = float(header(src, "xres"))
+    if ppmm_full < 1:  # no resolution stored
+        ppmm_full = 2400 / 25.4
+    shrink = max(1, round(ppmm_full * 25.4 / WORK_DPI))
+    ppmm = ppmm_full / shrink
+    stem = os.path.splitext(src)[0]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        sv, sr = os.path.join(tmp, "s.v"), os.path.join(tmp, "s.raw")
+        vips("shrink", src, sv, shrink, shrink)
+        vips("rawsave", sv, sr)
+        w, h = int(header(sv, "width")), int(header(sv, "height"))
+        g = np.fromfile(sr, dtype=np.uint16).reshape(h, w, bands).astype(np.float64).mean(2)
+
+    # Image content: textured or dense. Film base and bed are neither.
+    film = g[g < BED]
+    base = np.percentile(film, 99) if film.size > g.size * 0.05 else 65535.0
+    r = max(1, round(TEX_WIN_MM * ppmm / 2))
+    mu = box_mean(g, r)
+    std = np.sqrt(np.maximum(box_mean(g * g, r) - mu * mu, 0))
+    mask = (std > TEX_STD) | (mu < DENSE * base)
+
+    # Strips: column runs with content, at least ~ a frame wide; runs much
+    # wider than one strip (strips touching) are cut evenly.
+    col = box_mean(mask.mean(0), max(1, round(1.5 * ppmm)))
+    strips = []
+    for a, b in runs(col > 0.15):
+        wmm = (b - a) / ppmm
+        if wmm < 0.7 * across:
+            continue
+        n = max(1, round(wmm / (across + 8)))
+        for i in range(n):
+            strips.append((a + (b - a) * i // n, a + (b - a) * (i + 1) // n))
+    if not strips:
+        sys.exit("filmscan-split: no film strips found")
+
+    frames, firsts = [], set()
+    for x0, x1 in strips:
+        fs = frames_in_strip(g, mask, x0, x1, ppmm, across, along)
+        if fs:
+            firsts.add(len(frames))
+        frames += fs
+
+    m = o["margin"]
+    rects = []
+    for l, t, rr, b, _ in frames:
+        L, T = max(0, int((l - m) * ppmm_full)), max(0, int((t - m) * ppmm_full))
+        R = min(W, int(np.ceil((rr + m) * ppmm_full)))
+        B = min(H, int(np.ceil((b + m) * ppmm_full)))
+        rects.append((L, T, R - L, B - T))
+
+    print(f"{len(frames)} frames in {len(strips)} strip(s), "
+          f"{o['format']} = {across} x {along} mm")
+    for n, (f, (L, T, rw, rh)) in enumerate(zip(frames, rects), 1):
+        print(f"  f{n:02d}  at {f[0]:5.1f},{f[1]:5.1f} mm  {rw}x{rh} px  {f[4]}")
+
+    ov = (np.clip(g / 65535, 0, 1) * 160).astype(np.uint8)
+    for i, (L, T, rw, rh) in enumerate(rects):
+        x0, y0 = L // shrink, T // shrink
+        x1, y1 = min(w - 1, (L + rw) // shrink), min(h - 1, (T + rh) // shrink)
+        for t in range(2):
+            ov[y0 + t, x0:x1] = ov[y1 - t, x0:x1] = 255
+            ov[y0:y1, x0 + t] = ov[y0:y1, x1 - t] = 255
+        if i in firsts:
+            ov[y0:y0 + 15, x0:x0 + 15] = 255
+    with tempfile.TemporaryDirectory() as tmp:
+        p, v = os.path.join(tmp, "ov.raw"), os.path.join(tmp, "ov.v")
+        ov.tofile(p)
+        vips("rawload", p, v, w, h, 1)
+        vips("jpegsave", v, f"{stem}_split.jpg", "--Q", 90)
+    print(f"wrote {stem}_split.jpg")
+    if o["dry"]:
+        return
+
+    outdir = f"{stem}_frames"
+    os.makedirs(outdir, exist_ok=True)
+    name = os.path.basename(stem)
+    for n, (L, T, rw, rh) in enumerate(rects, 1):
+        out = os.path.join(outdir, f"{name}_f{n:02d}.tif")
+        vips("crop", src, f"{out}[compression=deflate]", L, T, rw, rh)
+        print(f"wrote {out}")
+        if o["positive"]:
+            cmd = ["filmscan-positive", out] + (["--flip"] if o["flip"] else [])
+            if subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode:
+                print(f"filmscan-split: positive failed for {out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
