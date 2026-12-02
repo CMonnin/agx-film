@@ -5,18 +5,32 @@
 # invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
 #
 # Usage:
-#   filmscan mf --camera C --format F --title T --film S --ei N [--dev D] [--colour] [--no-preview]
-#                                    a medium-format roll: preview check, then full-res bed
+#   filmscan mf --camera C --format F --title T --film S --ei N [options]
+#                                    scan a medium-format roll (see below)
+#   filmscan ls [--camera C]         table of all rolls
+#   filmscan verify                  check every roll's raw scans against sha256sums
 #   filmscan preview                 low-res scan of the whole 8x10 bed -> preview.png
 #   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
 #   filmscan areas                   list saved areas
 #   filmscan save-area NAME L,T,W,H  save an area (mm, measured from preview)
 #
-# mf: format is 645, 6x6, 6x7 or 6x9. Text is lowercased, spaces become '-'.
-#   Scans to <root>/<camera>/<date>_<title>_<format>_<film>_<ei>[_<dev>]/ and
-#   records the roll in roll.json there. A later bed of the same roll (same
-#   camera, title, format and film) goes into the same folder, even on another day.
-#   e.g. filmscan mf --camera rb67 --format 645 --title nov_2026 --film kentmere400 --ei 1600 --dev id11
+# mf options:
+#   --camera C      e.g. rb67, hasselblad
+#   --format F      645, 6x6, 6x7 or 6x9
+#   --title T       what the roll is of, e.g. harbour-walk
+#   --film S        e.g. hp5, kentmere400
+#   --ei N          speed it was shot at (always, even at box speed)
+#   --dev D         developer, e.g. id11, mq, rodinal
+#   --shot DATE     when it was shot: 2026, 2026-11, 2026-10..2026-11 (stored as EDTF)
+#   --lens L        e.g. 65mm, or 65mm,127mm (default per camera: rb67 65mm)
+#   --id NNNN       roll ID; an existing ID adds another bed to that roll.
+#                   Default: next free ID, which you confirm and write on the sleeve.
+#   --old-label L   number written on the sleeve before IDs, e.g. 4.1
+#   --colour        colour instead of B&W
+#   --no-preview    skip the placement check
+#   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. The roll's details go
+#   in roll.json there (the source of truth) and in the TIFF's ImageDescription.
+#   e.g. filmscan mf --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11
 #
 # Presets:
 #   contact         8x10 bed, colour 16-bit, 600 dpi
@@ -31,9 +45,9 @@
 # Film lies directly on the glass (no holder); every preset scans the 8x10 bed.
 # Frame presets need --area, measured in mm from 'filmscan preview'.
 #
-# Output: <root>/<date>_<roll>/<preset>_NN.tif  (+ scan.log)
+# Presets write <root>/<date>_<roll>/<preset>_NN.tif (+ scan.log).
 # Every raw scan is then recompressed losslessly (deflate, verified bit-exact)
-# and gets a <name>_positive.jpg proof (6000 px) via filmscan-positive.
+# and gets a <name>_proof.jpg (6000 px) via filmscan-positive.
 # Env: FILMSCAN_DIR overrides the output root ($HOME/film_scans).
 
 set -euo pipefail
@@ -42,6 +56,7 @@ OUT_ROOT=${FILMSCAN_DIR:-$HOME/film_scans}
 AREAS_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan/areas
 PREVIEW_DPI=75
 MF_FORMATS="645 6x6 6x7 6x9"
+declare -A DEFAULT_LENS=([rb67]=65mm)
 export VIPS_WARNING=0
 
 die() { echo "filmscan: $*" >&2; exit 1; }
@@ -70,11 +85,19 @@ resolve_area() {
     fi
 }
 
-# Lowercase, spaces -> '-', then only letters, digits, - and _ allowed.
+# A name field: lowercase, spaces and _ -> '-' (_ separates fields), then only
+# letters, digits and - allowed.
 slug() {
-    local name=$1 v
-    v=$(tr '[:upper:] ' '[:lower:]-' <<< "$2")
-    [[ $v =~ ^[a-z0-9_-]+$ ]] || die "--$name '$2': use letters, digits, - and _ only"
+    local v
+    v=$(tr '[:upper:] _' '[:lower:]--' <<< "$2")
+    [[ $v =~ ^[a-z0-9-]+$ ]] || die "--$1 '$2': use letters, digits and - only"
+    echo "$v"
+}
+
+# --shot: YYYY, YYYY-MM or a range of those (.. or /), optional ? or ~ (EDTF).
+shot_date() {
+    local d='[0-9]{4}(-[0-9]{2})?[?~]?' v=${1/../\/}
+    [[ $v =~ ^$d(/$d)?$ ]] || die "--shot '$1': use 2026, 2026-11 or 2026-10..2026-11"
     echo "$v"
 }
 
@@ -100,6 +123,14 @@ scan_preview() {
         --format=png --progress -o "$out"
 }
 
+# Roll folders: <root>/NNNN_*/roll.json
+roll_dirs() {
+    local j
+    for j in "$OUT_ROOT"/[0-9][0-9][0-9][0-9]_*/roll.json; do
+        if [[ -f $j ]]; then dirname "$j"; fi
+    done
+}
+
 cmd=${1:-}
 [[ -n $cmd ]] || usage 1
 shift
@@ -123,11 +154,37 @@ case $cmd in
         scan_preview "$(find_device)" "${1:-preview.png}"
         echo "pixel -> mm: multiply by $(awk "BEGIN{printf \"%.4f\", 25.4/$PREVIEW_DPI}")"
         exit 0 ;;
+    ls)
+        cam=""
+        [[ ${1:-} == --camera ]] && cam=${2:?--camera needs a value}
+        mapfile -t dirs < <(roll_dirs)
+        [[ ${#dirs[@]} -gt 0 ]] || { echo "(no rolls in $OUT_ROOT)"; exit 0; }
+        { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans"
+          for d in "${dirs[@]}"; do
+              jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
+                  [.id, .camera, .title, (.shot // "-"), .format, .film, .ei,
+                   (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
+                   (.scans | length)] | @tsv' "$d/roll.json"
+          done; } | column -t -s $'\t'
+        exit 0 ;;
+    verify)
+        bad=0 n=0
+        while read -r d; do
+            [[ -f $d/sha256sums ]] || { echo "$(basename "$d"): no sha256sums"; bad=1; continue; }
+            if (cd "$d" && sha256sum --quiet -c sha256sums); then
+                n=$((n + 1))
+            else
+                echo "$(basename "$d"): FAILED"; bad=1
+            fi
+        done < <(roll_dirs)
+        echo "$n roll(s) verified"
+        exit $bad ;;
 esac
 
-dir="" meta="" roll_json=""
+dir="" meta="" roll_json="" stem=""
 if [[ $cmd == mf ]]; then
-    camera="" format="" title="" film="" ei="" mdev="" colour=0 do_preview=1
+    camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label=""
+    colour=0 do_preview=1
     while [[ $# -gt 0 ]]; do
         case $1 in
             --camera) camera=$(slug camera "${2:?--camera needs a value}"); shift 2 ;;
@@ -136,6 +193,10 @@ if [[ $cmd == mf ]]; then
             --film)   film=$(slug film "${2:?--film needs a value}"); shift 2 ;;
             --ei)     ei=${2:?--ei needs a value}; shift 2 ;;
             --dev)    mdev=$(slug dev "${2:?--dev needs a value}"); shift 2 ;;
+            --shot)   shot=$(shot_date "${2:?--shot needs a value}"); shift 2 ;;
+            --lens)   lens=${2:?--lens needs a value}; shift 2 ;;
+            --id)     id=${2:?--id needs a value}; shift 2 ;;
+            --old-label) old_label=${2:?--old-label needs a value}; shift 2 ;;
             --colour|--color) colour=1; shift ;;
             --no-preview) do_preview=0; shift ;;
             *) die "mf: unknown option '$1' (try --help)" ;;
@@ -146,28 +207,39 @@ if [[ $cmd == mf ]]; then
     done
     [[ " $MF_FORMATS " == *" $format "* ]] || die "mf: --format must be one of: $MF_FORMATS"
     [[ $ei =~ ^[0-9]+$ ]] || die "mf: --ei must be a number, e.g. 400"
+    [[ -z $lens ]] && lens=${DEFAULT_LENS[$camera]:-}
+    [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "mf: --lens e.g. 65mm or 65mm,127mm"
 
     if [[ $colour -eq 1 ]]; then cmd=contact-full; else cmd=contact-full-bw; fi
 
-    # Same roll scanned before (another bed)? Match camera, title, format, film.
-    mapfile -t found < <(
-        for j in "$OUT_ROOT/$camera"/*/roll.json; do
-            [[ -f $j ]] || continue
-            jq -e --arg t "$title" --arg f "$format" --arg s "$film" \
-                '.title == $t and .format == $f and .film == $s' "$j" >/dev/null && dirname "$j"
-        done)
-    if [[ ${#found[@]} -gt 1 ]]; then
-        die "mf: more than one folder for this roll: ${found[*]}"
-    elif [[ ${#found[@]} -eq 1 ]]; then
-        dir=${found[0]}
-        old=$(jq -r '"\(.ei) \(.dev // "")"' "$dir/roll.json")
-        [[ $old == "$ei $mdev" ]] || die "mf: $dir has ei/dev '$old', not '$ei $mdev'"
-        echo "adding a bed to $dir"
+    if [[ -n $id ]]; then
+        [[ $id =~ ^[0-9]{4}$ ]] || die "mf: --id is 4 digits, e.g. 0007"
+        mapfile -t found < <(ls -d "$OUT_ROOT/${id}_"*/ 2>/dev/null)
+        [[ ${#found[@]} -le 1 ]] || die "mf: more than one folder for $id: ${found[*]}"
     else
-        dir="$OUT_ROOT/$camera/$(date +%F)_${title}_${format}_${film}_${ei}${mdev:+_$mdev}"
+        # Highest ID in use by any NNNN_* folder, with or without roll.json.
+        last=$(for d in "$OUT_ROOT"/[0-9][0-9][0-9][0-9]_*/; do
+                   if [[ -d $d ]]; then basename "$d" | cut -c1-4; fi
+               done | sort -n | tail -1)
+        id=$(printf '%04d' $((10#${last:-0} + 1)))
+        found=()
+        read -r -p "New roll $id: write $id on the sleeve. Use $id? [Y/n] " ans \
+            || die "mf: no terminal to confirm; pass --id"
+        [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; pass --id to choose one"
+    fi
+
+    if [[ ${#found[@]} -eq 1 ]]; then
+        dir=${found[0]%/}
+        # Another bed of an existing roll: its recorded details must match.
+        got=$(jq -r '"\(.camera) \(.format) \(.film) \(.ei)"' "$dir/roll.json")
+        [[ $got == "$camera $format $film $ei" ]] || \
+            die "mf: roll $id is '$got' (camera format film ei), not '$camera $format $film $ei'"
+        echo "adding a bed to $(basename "$dir")"
+    else
+        dir="$OUT_ROOT/${id}_${camera}_${title}"
     fi
     roll_json="$dir/roll.json"
-    meta="filmscan camera=$camera format=$format title=$title film=$film ei=$ei dev=${mdev:--}"
+    meta="filmscan id=$id camera=$camera format=$format title=$title film=$film ei=$ei dev=${mdev:--} shot=${shot:--} lens=${lens:--}"
 
     if [[ $do_preview -eq 1 ]]; then
         pv=$(mktemp --suffix=.png)
@@ -178,12 +250,13 @@ if [[ $cmd == mf ]]; then
         else
             echo "preview saved to $pv"
         fi
-        read -r -p "Strips placed well (not touching edges or each other)? Scan full bed [Y/n] " ans
+        read -r -p "Strips in roll order from the left, clear of edges and each other? Scan full bed [Y/n] " ans || ans=n
         [[ -n $viewer_pid ]] && kill "$viewer_pid" 2>/dev/null || true
         rm -f "$pv"
         [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; fix placement and run again"
     fi
     set --  # mf takes no roll name; dir is set
+    stem="${id}_scan"
 else
     roll=${1:-}
     [[ -n $roll ]] || die "missing roll name, e.g. filmscan $cmd hp5-roll03"
@@ -225,10 +298,11 @@ if [[ -n $area ]]; then
 fi
 
 [[ -n $dir ]] || dir="$OUT_ROOT/$(date +%F)_$roll"
+[[ -n $stem ]] || stem="${cmd}_"
 mkdir -p "$dir"
 n=1
-while [[ -e $(printf '%s/%s_%02d.tif' "$dir" "$cmd" "$n") ]]; do ((n++)); done
-out=$(printf '%s/%s_%02d.tif' "$dir" "$cmd" "$n")
+while [[ -e $(printf '%s/%s%02d.tif' "$dir" "$stem" "$n") ]]; do ((n++)); done
+out=$(printf '%s/%s%02d.tif' "$dir" "$stem" "$n")
 label=${roll:-$(basename "$dir")}
 
 dev=$(find_device)
@@ -253,10 +327,13 @@ took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 # Record the roll (mf): details in the TIFF and in roll.json.
 if [[ -n $roll_json ]]; then
     tiffset -s 270 "$meta" "$out" >/dev/null
-    [[ -f $roll_json ]] || jq -n --arg c "$camera" --arg f "$format" --arg t "$title" \
-        --arg s "$film" --argjson e "$ei" --arg d "$mdev" --argjson col "$colour" \
-        '{camera:$c, format:$f, title:$t, film:$s, ei:$e,
-          dev:(if $d == "" then null else $d end), colour:($col == 1), scans:[]}' > "$roll_json"
+    [[ -f $roll_json ]] || jq -n --arg id "$id" --arg c "$camera" --arg t "$title" \
+        --arg shot "$shot" --arg f "$format" --arg s "$film" --argjson e "$ei" \
+        --arg d "$mdev" --arg lens "$lens" --argjson col "$colour" --arg old "$old_label" \
+        'def opt: if . == "" then null else . end;
+         {id:$id, camera:$c, title:$t, shot:($shot|opt), format:$f, film:$s, ei:$e,
+          dev:($d|opt), lens:($lens | if . == "" then [] else split(",") end),
+          colour:($col == 1), old_label:($old|opt), scans:[]}' > "$roll_json"
     tmpj=$(mktemp)
     jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" \
         '.scans += [{file:$file, preset:$p, scanned:$when}]' "$roll_json" > "$tmpj"
@@ -266,9 +343,14 @@ fi
 echo "compressing raw (lossless) ..."
 compress_raw "$out" || notify -u critical "Compression failed" "$(basename "$out") kept uncompressed"
 
+# Fixity: checksum of the preservation master, as stored.
+if [[ -n $roll_json ]]; then
+    (cd "$dir" && sha256sum "$(basename "$out")" >> sha256sums)
+fi
+
 if ! filmscan-positive "$out"; then
-    echo "filmscan: positive conversion failed (raw scan kept)" >&2
-    notify -u critical "Positive conversion failed" "$(basename "$out") (raw scan kept)"
+    echo "filmscan: proof failed (raw scan kept)" >&2
+    notify -u critical "Proof failed" "$(basename "$out") (raw scan kept)"
     exit 0
 fi
 notify "Scan done ($took)" "$label/$(basename "$out")"
