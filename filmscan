@@ -60,6 +60,13 @@ declare -A DEFAULT_LENS=([rb67]=65mm [om-2]=50mm)
 DEFAULT_35_CAMERA=om-2
 export VIPS_WARNING=0
 
+# A shell left in a moved/deleted folder (e.g. an old roll folder) breaks python and
+# sha256sum later on; start from $HOME instead.
+if [[ ! -d ${PWD:-} ]] || ! (cd . && /usr/bin/pwd) >/dev/null 2>&1; then
+    echo "filmscan: current folder no longer exists; working from $HOME" >&2
+    cd "$HOME"
+fi
+
 die() { echo "filmscan: $*" >&2; exit 1; }
 # Desktop popup (dunst under bspwm); silently skipped if unavailable.
 notify() { command -v notify-send >/dev/null && notify-send -a filmscan "$@" 2>/dev/null || true; }
@@ -340,6 +347,7 @@ if [[ -n $roll_json ]]; then
     jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" \
         '.scans += [{file:$file, preset:$p, scanned:$when}]' "$roll_json" > "$tmpj"
     mv "$tmpj" "$roll_json"
+    chmod 644 "$roll_json"
 fi
 
 echo "compressing raw (lossless) ..."
