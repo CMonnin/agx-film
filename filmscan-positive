@@ -9,7 +9,8 @@ positive TIFF can always be rebuilt from it, so it isn't made by default.
 Per channel: the black point is the film base, the white point the densest
 highlights (0.5th percentile of film, ignoring opaque holder/tape below OPAQUE).
 The film base is the brightest histogram peak of the film (rebates, frame gaps,
-unexposed film), ignoring empty bed at >= BED. Taking the brightest film pixels
+unexposed film), ignoring empty bed at >= BED and empty sleeve (bare bed seen
+through the plastic) at >= SLEEVE. Taking the brightest film pixels
 instead catches the soft edges of sprocket holes and strips, where film blends
 into bare bed, and leaves the rebate grey. If the film base itself is clipped
 (reads like the empty bed), the black point is the sensor maximum.
@@ -27,6 +28,7 @@ import numpy as np
 BED = 65000          # pixels at/above this are treated as empty bed (no film)
 BASE_PCT = 99.5      # fallback film-base percentile, if no base peak is found
 PEAK_MIN = 0.01      # a film-base peak holds at least this fraction of film pixels
+SLEEVE = 62000       # empty PrintFile sleeve over bare bed reads ~64000: not film base
 DMAX_PCT = 0.5       # densest-highlight percentile
 CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
 OPAQUE = 256         # pixels below this are holder/tape/marker, not image
@@ -45,14 +47,19 @@ def header(path, field):
 
 
 def film_base(film):
-    """Brightest histogram peak holding at least PEAK_MIN of the film pixels."""
+    """Brightest histogram peak holding at least PEAK_MIN of the film pixels,
+    below sleeve level if there is one there."""
     bins = np.arange(0, BED + 256, 256)
     hc, _ = np.histogram(film, bins)
     hs = np.convolve(hc, np.ones(5) / 5, "same")
-    for i in range(len(hs) - 2, 0, -1):
-        if hs[i] >= hs[i - 1] and hs[i] >= hs[i + 1] and \
-                hc[max(0, i - 2): i + 3].sum() >= PEAK_MIN * film.size:
-            return (bins[i] + bins[i + 1]) / 2
+    peaks = [(bins[i] + bins[i + 1]) / 2 for i in range(1, len(hs) - 1)
+             if hs[i] >= hs[i - 1] and hs[i] >= hs[i + 1]
+             and hc[max(0, i - 2): i + 3].sum() >= PEAK_MIN * film.size]
+    below = [p for p in peaks if p < SLEEVE]
+    if below:
+        return max(below)
+    if peaks:
+        return max(peaks)
     return float(np.percentile(film, BASE_PCT))
 
 
