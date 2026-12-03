@@ -6,10 +6,15 @@ Usage: filmscan-positive SCAN.tif [--flip] [--tiff]
 Writes SCAN_proof.jpg (6000 px, Q90) next to it; with --tiff, also
 SCAN_positive.tif (16-bit, full size). The raw scan is the archive: the
 positive TIFF can always be rebuilt from it, so it isn't made by default.
-Per channel: the black point is the film base (brightest film, ignoring empty
-bed at >= BED), the white point is the densest highlights (0.5th percentile of
-film, ignoring opaque holder/tape below OPAQUE). If the film base itself is
-clipped (reads like the empty bed), the black point is the sensor maximum.
+Per channel: the black point is the film base, the white point the densest
+highlights (0.5th percentile of film, ignoring opaque holder/tape below OPAQUE).
+The film base is the brightest histogram peak of the film (rebates, frame gaps,
+unexposed film), ignoring empty bed at >= BED. Taking the brightest film pixels
+instead catches the soft edges of sprocket holes and strips, where film blends
+into bare bed, and leaves the rebate grey. If the film base itself is clipped
+(reads like the empty bed), the black point is the sensor maximum.
+Tones are converted as density (log of the light through the film), as paper
+and negadoctor do; a linear inversion squeezes the highlights to white.
 Per-channel levels also neutralise the orange mask on colour negatives.
 """
 import os
@@ -20,7 +25,8 @@ import tempfile
 import numpy as np
 
 BED = 65000          # pixels at/above this are treated as empty bed (no film)
-BASE_PCT = 99.5      # film-base percentile among film pixels
+BASE_PCT = 99.5      # fallback film-base percentile, if no base peak is found
+PEAK_MIN = 0.01      # a film-base peak holds at least this fraction of film pixels
 DMAX_PCT = 0.5       # densest-highlight percentile
 CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
 OPAQUE = 256         # pixels below this are holder/tape/marker, not image
@@ -36,6 +42,18 @@ def header(path, field):
     return subprocess.run(["vipsheader", "-f", field, path], check=True,
                           capture_output=True, text=True,
                           env={**os.environ, "VIPS_WARNING": "0"}).stdout.strip()
+
+
+def film_base(film):
+    """Brightest histogram peak holding at least PEAK_MIN of the film pixels."""
+    bins = np.arange(0, BED + 256, 256)
+    hc, _ = np.histogram(film, bins)
+    hs = np.convolve(hc, np.ones(5) / 5, "same")
+    for i in range(len(hs) - 2, 0, -1):
+        if hs[i] >= hs[i - 1] and hs[i] >= hs[i + 1] and \
+                hc[max(0, i - 2): i + 3].sum() >= PEAK_MIN * film.size:
+            return (bins[i] + bins[i + 1]) / 2
+    return float(np.percentile(film, BASE_PCT))
 
 
 def main():
@@ -61,11 +79,13 @@ def main():
             film = ch[(ch < BED) & (ch >= OPAQUE)]
             if film.size < ch.size * 0.01:
                 sys.exit(f"filmscan-positive: band {b}: almost no film found")
-            base = np.percentile(film, BASE_PCT)
+            base = film_base(film)
             if base >= CLIPPED:
                 base = 65535
             dmax = np.percentile(film, DMAX_PCT)
-            scaled = (base - ch.astype(np.float32)) / max(base - dmax, 1)
+            # Density above the film base, scaled so the densest highlights are white.
+            d = np.log10(base / np.maximum(ch.astype(np.float32), 1))
+            scaled = d / max(np.log10(base / max(dmax, 1)), 1e-3)
             out[..., b] = (np.clip(scaled, 0, 1) * 65535).astype(np.uint16)
             opaque = (ch < OPAQUE).mean() * 100
             print(f"band {b}: base={base:.0f} dmax={dmax:.0f} (ignored: "
