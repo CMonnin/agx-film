@@ -15,7 +15,7 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
 ```
 
 1. Proposes the next roll ID (e.g. `0007`): confirm, and write it on the PrintFile sleeve.
-2. Scans a 75 dpi preview and shows it fullscreen in feh (press `q` to close it). Check that strips run top to bottom, in roll order from the left,
+2. Scans a 75 dpi preview and shows it fullscreen in feh (press `q` to close it). Check that strips all run the same way, in roll order,
    clear of the edges and each other, then confirm, or answer `r` to preview again after moving
    the film. `--no-preview` skips this.
 3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour), about 13 min.
@@ -60,7 +60,8 @@ film_scans/
   (file, preset, scanned, mount, frames). It's the source of truth; an index or print log is built from it.
 - `filmscan ls [--camera C]`: table of all rolls. `filmscan verify`: checks every raw against
   `sha256sums` (run it after any disk trouble).
-- Frames are numbered by position: strips left to right, top to bottom. Lay strips in roll order
+- Frames are numbered by position, in reading order: vertical strips left to right with frames top
+  to bottom; horizontal strips top to bottom with frames left to right. Lay strips in roll order
   so this matches the roll. A second bed's frames continue the numbering.
 - `~/Pictures/film_scans` links here. Import into darktable from one path only.
 
@@ -78,8 +79,9 @@ film_scans/
   full-bed proof; split them for per-frame levels.
 - `filmscan-split`: cuts a full-bed scan into one TIFF per frame (+ a per-frame proof) and writes
   `<scan>_split.jpg` with the boxes drawn in; `--dry-run` writes only that. In a roll folder it reads
-  the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Manual, on demand: run it when you need frame files. It needs strips running top to
-  bottom with bed showing between them; when it can't see the gaps between frames it cuts each strip
+  the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Manual, on demand: run it when you need frame files. Strips may run top to bottom or left to
+  right (as in a 35mm PrintFile page; it works out which, `--orient v|h` overrides), all the same
+  way, with bed or sleeve showing between them; when it can't see the gaps between frames it cuts each strip
   evenly, which works if the frames are evenly spaced. Crops aren't deskewed.
 - `holder/`: OpenSCAD model of a 3D-printable film holder (not printed yet).
 
@@ -100,7 +102,7 @@ ln -s ~/filmscan/filmscan-split ~/.local/bin/
 
 - Take the reflective mat out of the lid for film. Take strips out of their sleeves to scan.
 - Film goes **shiny base side down** on the glass. Otherwise the scan is mirrored; fix it with `filmscan-positive --flip`.
-- Lay strips top to bottom, about 1 cm below the top (reference-arrow) edge, a few mm apart and
+- Lay strips all the same way (top to bottom, or left to right as in a 35mm PrintFile page), about 1 cm below the top (reference-arrow) edge, a few mm apart and
   clear of the side edges. The 8x10 film area is 203 x 254 mm: three 120 strips across; a 645 roll
   (16 frames) needs two beds. 35mm: strips of 6 (~230 mm) just fit lengthwise, five across, so a
   36-exposure roll (6 strips) needs two beds. 35mm curls more: weight the strip ends so they lie flat.
