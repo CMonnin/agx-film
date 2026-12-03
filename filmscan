@@ -5,7 +5,7 @@
 # invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
 #
 # Usage:
-#   filmscan roll --format F --title T --film S --ei N [--camera C] [options]
+#   filmscan roll --format F --title T --film S --ei N --mount M [--camera C] [options]
 #                                    scan a roll of film (see below); 'mf' also works
 #   filmscan ls [--camera C]         table of all rolls
 #   filmscan verify                  check every roll's raw scans against sha256sums
@@ -20,6 +20,7 @@
 #   --title T       what the roll is of, e.g. harbour-walk
 #   --film S        e.g. hp5, kentmere400
 #   --ei N          speed it was shot at (always, even at box speed)
+#   --mount M       how the film sat on the bed: glass (bare), sleeve (PrintFile) or holder
 #   --dev D         developer, e.g. id11, mq, rodinal
 #   --shot DATE     when it was shot: 2026, 2026-11, 2026-10..2026-11 (stored as EDTF)
 #   --lens L        e.g. 65mm, or 65mm,127mm (default per camera: rb67 65mm, om-2 50mm)
@@ -30,7 +31,7 @@
 #   --no-preview    skip the placement check
 #   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. The roll's details go
 #   in roll.json there (the source of truth) and in the TIFF's ImageDescription.
-#   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11
+#   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
 #
 # Presets:
 #   contact         8x10 bed, colour 16-bit, 600 dpi
@@ -167,12 +168,14 @@ case $cmd in
         [[ ${1:-} == --camera ]] && cam=${2:?--camera needs a value}
         mapfile -t dirs < <(roll_dirs)
         [[ ${#dirs[@]} -gt 0 ]] || { echo "(no rolls in $OUT_ROOT)"; exit 0; }
-        { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans"
+        { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tmount"
           for d in "${dirs[@]}"; do
               jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
                   [.id, .camera, .title, (.shot // "-"), .format, .film, .ei,
                    (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
-                   (.scans | length)] | @tsv' "$d/roll.json"
+                   (.scans | length),
+                   ([.scans[] | select(.preset | startswith("contact-full")) | .mount // "?"]
+                    | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
           done; } | column -t -s $'\t'
         exit 0 ;;
     verify)
@@ -191,7 +194,7 @@ esac
 
 dir="" meta="" roll_json="" stem=""
 if [[ $cmd == roll || $cmd == mf ]]; then
-    camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label=""
+    camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label="" mount=""
     colour=0 do_preview=1
     while [[ $# -gt 0 ]]; do
         case $1 in
@@ -205,17 +208,19 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             --lens)   lens=${2:?--lens needs a value}; shift 2 ;;
             --id)     id=${2:?--id needs a value}; shift 2 ;;
             --old-label) old_label=${2:?--old-label needs a value}; shift 2 ;;
+            --mount)  mount=${2:?--mount needs a value}; shift 2 ;;
             --colour|--color) colour=1; shift ;;
             --no-preview) do_preview=0; shift ;;
             *) die "roll: unknown option '$1' (try --help)" ;;
         esac
     done
     [[ -z $camera && $format == 35 ]] && camera=$DEFAULT_35_CAMERA
-    for v in camera format title film ei; do
+    for v in camera format title film ei mount; do
         [[ -n ${!v} ]] || die "roll: --$v is required (try --help)"
     done
     [[ " $ROLL_FORMATS " == *" $format "* ]] || die "roll: --format must be one of: $ROLL_FORMATS"
     [[ $ei =~ ^[0-9]+$ ]] || die "roll: --ei must be a number, e.g. 400"
+    [[ $mount =~ ^(glass|sleeve|holder)$ ]] || die "roll: --mount must be glass, sleeve or holder"
     [[ -z $lens ]] && lens=${DEFAULT_LENS[$camera]:-}
     [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "roll: --lens e.g. 65mm or 65mm,127mm"
 
@@ -248,7 +253,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         dir="$OUT_ROOT/${id}_${camera}_${title}"
     fi
     roll_json="$dir/roll.json"
-    meta="filmscan id=$id camera=$camera format=$format title=$title film=$film ei=$ei dev=${mdev:--} shot=${shot:--} lens=${lens:--}"
+    meta="filmscan id=$id camera=$camera format=$format title=$title film=$film ei=$ei dev=${mdev:--} shot=${shot:--} lens=${lens:--} mount=$mount"
 
     if [[ $do_preview -eq 1 ]]; then
         pv=$(mktemp --suffix=.png)
@@ -344,8 +349,8 @@ if [[ -n $roll_json ]]; then
           dev:($d|opt), lens:($lens | if . == "" then [] else split(",") end),
           colour:($col == 1), old_label:($old|opt), scans:[]}' > "$roll_json"
     tmpj=$(mktemp)
-    jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" \
-        '.scans += [{file:$file, preset:$p, scanned:$when}]' "$roll_json" > "$tmpj"
+    jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" --arg m "$mount" \
+        '.scans += [{file:$file, preset:$p, scanned:$when, mount:$m}]' "$roll_json" > "$tmpj"
     mv "$tmpj" "$roll_json"
     chmod 644 "$roll_json"
 fi
