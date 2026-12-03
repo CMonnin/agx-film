@@ -15,8 +15,9 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
 ```
 
 1. Proposes the next roll ID (e.g. `0007`): confirm, and write it on the PrintFile sleeve.
-2. Scans a 75 dpi preview and shows it fullscreen in feh (press `q` to close it). Check that strips are in roll order from the left,
-   clear of the edges and each other, then confirm. `--no-preview` skips this.
+2. Scans a 75 dpi preview and shows it fullscreen in feh (press `q` to close it). Check that strips run top to bottom, in roll order from the left,
+   clear of the edges and each other, then confirm, or answer `r` to preview again after moving
+   the film. `--no-preview` skips this.
 3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour), about 13 min.
 4. Tags the TIFF (ImageDescription) with the roll details and adds the scan to `roll.json`.
 5. Recompresses the raw with lossless deflate, keeping it only if `tiffcmp` finds the pixels

@@ -258,15 +258,20 @@ if [[ $cmd == roll || $cmd == mf ]]; then
 
     if [[ $do_preview -eq 1 ]]; then
         pv=$(mktemp --suffix=.png)
-        scan_preview "$(find_device)" "$pv"
-        viewer_pid=""
-        if [[ -n ${DISPLAY:-} ]] && command -v feh >/dev/null; then
-            feh -F --scale-down --image-bg black --title "filmscan preview" "$pv" & viewer_pid=$!
-        else
-            echo "preview saved to $pv"
-        fi
-        read -r -p "Strips in roll order from the left, clear of edges and each other? Scan full bed [Y/n] " ans || ans=n
-        [[ -n $viewer_pid ]] && kill "$viewer_pid" 2>/dev/null || true
+        scandev=$(find_device)
+        while :; do
+            scan_preview "$scandev" "$pv"
+            viewer_pid=""
+            if [[ -n ${DISPLAY:-} ]] && command -v feh >/dev/null; then
+                feh -F --scale-down --image-bg black --title "filmscan preview" "$pv" & viewer_pid=$!
+            else
+                echo "preview saved to $pv"
+            fi
+            echo "Strips top to bottom, in roll order from the left, clear of edges and each other?"
+            read -r -p "  y = scan full bed, r = preview again (after moving film), n = stop [Y/r/n] " ans || ans=n
+            [[ -n $viewer_pid ]] && kill "$viewer_pid" 2>/dev/null || true
+            [[ ${ans,,} == r* ]] || break
+        done
         rm -f "$pv"
         [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; fix placement and run again"
     fi
