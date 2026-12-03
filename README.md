@@ -11,7 +11,7 @@ proof for picking what to print.
 
 ```sh
 filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmere400 --ei 1600 \
-            --dev id11 --shot 2026-11
+            --dev id11 --shot 2026-11 --mount glass
 ```
 
 1. Proposes the next roll ID (e.g. `0007`): confirm, and write it on the PrintFile sleeve.
@@ -26,6 +26,10 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
 `filmscan mf` is an older name for the same command.
 
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
+
+`--mount` (required) records how the film sat on the bed for that scan: `glass` (bare on the
+glass), `sleeve` (in its PrintFile page) or `holder`. `filmscan ls` shows it, so rolls worth
+re-scanning once there is a holder are easy to find.
 
 Formats: `35`, `645`, `6x6`, `6x7`, `6x9`. For `35`, `--camera` defaults to `om-2`.
 
@@ -52,7 +56,7 @@ film_scans/
 ```
 
 - `roll.json`: id, camera, title, shot, format, film, ei, dev, lens, colour, old_label, scans
-  (file, preset, scanned, frames). It's the source of truth; an index or print log is built from it.
+  (file, preset, scanned, mount, frames). It's the source of truth; an index or print log is built from it.
 - `filmscan ls [--camera C]`: table of all rolls. `filmscan verify`: checks every raw against
   `sha256sums` (run it after any disk trouble on bighog).
 - Frames are numbered by position: strips left to right, top to bottom. Lay strips in roll order
