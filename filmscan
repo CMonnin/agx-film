@@ -9,6 +9,11 @@
 #                                    scan a roll of film (see below); 'mf' also works
 #   filmscan ls [--camera C]         table of all rolls
 #   filmscan verify                  check every roll's raw scans against sha256sums
+#   filmscan fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
+#                [--dev D] [--shot DATE] [--lens L] [--old-label L]
+#                                    correct a roll's details: roll.json, folder name,
+#                                    the raw TIFFs' tags (pixels untouched, verified)
+#                                    and their checksums, all together; logged
 #   filmscan preview                 low-res scan of the whole 8x10 bed -> preview.png
 #   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
 #   filmscan areas                   list saved areas
@@ -177,6 +182,65 @@ case $cmd in
                    ([.scans[] | select(.preset | startswith("contact-full")) | .mount // "?"]
                     | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
           done; } | column -t -s $'\t'
+        exit 0 ;;
+    fix)
+        id=${1:-}; shift || true
+        [[ $id =~ ^[0-9]{4}$ ]] || die "fix: give the roll ID, e.g. filmscan fix 0007 --film hp5"
+        mapfile -t found < <(ls -d "$OUT_ROOT/${id}_"*/ 2>/dev/null)
+        [[ ${#found[@]} -eq 1 ]] || die "fix: expected one folder for $id, found ${#found[@]}"
+        dir=${found[0]%/} rj=${found[0]%/}/roll.json
+        [[ -f $rj ]] || die "fix: $dir has no roll.json"
+        pgrep -af scanimage | grep -qF "$dir/" && die "fix: roll $id is being scanned"
+        filt='.' args=() what=()
+        while [[ $# -gt 0 ]]; do
+            v=${2:?$1 needs a value}
+            case $1 in
+                --title|--camera|--film|--dev) k=${1#--}; v=$(slug "$k" "$v") ;;
+                --format) k=format
+                    [[ " $ROLL_FORMATS " == *" $v "* ]] || die "fix: --format must be one of: $ROLL_FORMATS" ;;
+                --ei) k=ei
+                    [[ $v =~ ^[0-9]+$ || $v == unknown ]] || die "fix: --ei must be a number or unknown" ;;
+                --shot) k=shot; v=$(shot_date "$v") ;;
+                --lens) k=lens
+                    [[ $v =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "fix: --lens e.g. 65mm or 65mm,127mm" ;;
+                --old-label) k=old_label ;;
+                *) die "fix: unknown option '$1'" ;;
+            esac
+            args+=(--arg "$k" "$v")
+            case $k in
+                ei)   filt+=" | .ei = (\$ei | if . == \"unknown\" then null else tonumber end)" ;;
+                lens) filt+=" | .lens = (\$lens | split(\",\"))" ;;
+                *)    filt+=" | .$k = \$$k" ;;
+            esac
+            what+=("$k=$v"); shift 2
+        done
+        [[ ${#what[@]} -gt 0 ]] || die "fix: nothing to change (try --help)"
+        newj=$(jq "${args[@]}" "$filt" "$rj") || die "fix: could not update roll.json"
+
+        # Check the raws are intact before touching them.
+        (cd "$dir" && sha256sum --quiet -c sha256sums) || die "fix: checksums fail for $id; not touching it"
+        echo "$newj" > "$rj.tmp" && mv "$rj.tmp" "$rj" && chmod 644 "$rj"
+        new="$OUT_ROOT/$(jq -r '"\(.id)_\(.camera)_\(.title)"' "$rj")"
+        if [[ $new != "$dir" ]]; then
+            [[ -e $new ]] && die "fix: $new already exists"
+            mv -n "$dir" "$new"; dir=$new
+        fi
+        # Rewrite each raw's tag on a copy, check the pixels are unchanged, swap it in.
+        while read -r f; do
+            [[ -f $dir/$f ]] || continue
+            meta=$(jq -r --arg f "$f" '"filmscan id=\(.id) camera=\(.camera) format=\(.format) title=\(.title) film=\(.film) ei=\(.ei // "unknown") dev=\(.dev // "-") shot=\(.shot // "-") lens=\((.lens // []) | if length == 0 then "-" else join(",") end) mount=\(([.scans[] | select(.file == $f) | .mount] | first) // "-")"' "$dir/roll.json")
+            tmp="$dir/.$f.fix.tmp"
+            cp "$dir/$f" "$tmp"
+            tiffset -s 270 "$meta" "$tmp" >/dev/null
+            if tiffcmp -t "$dir/$f" "$tmp" >/dev/null; then
+                mv "$tmp" "$dir/$f"; echo "retagged $f"
+            else
+                rm -f "$tmp"; die "fix: pixels differ after retagging $f; left as it was"
+            fi
+        done < <(awk '{print $2}' "$dir/sha256sums")
+        (cd "$dir" && awk '{print $2}' sha256sums | xargs sha256sum > sha256sums.tmp && mv sha256sums.tmp sha256sums)
+        echo "$(date '+%F %T')  fix: ${what[*]} (roll.json, folder, TIFF tags updated; pixels verified unchanged; checksums renewed)" >> "$dir/scan.log"
+        echo "fixed $(basename "$dir"): ${what[*]}"
         exit 0 ;;
     verify)
         bad=0 n=0
