@@ -97,6 +97,7 @@ Without `notify-send` (e.g. over SSH), it skips the popup.
 ## Install
 
 ```sh
+git clone git@github.com:CMonnin/filmscan.git ~/filmscan
 sudo pacman -S sane python-numpy libvips libtiff jq feh libnotify
 ln -s ~/filmscan/filmscan ~/.local/bin/
 ln -s ~/filmscan/filmscan-positive ~/.local/bin/
