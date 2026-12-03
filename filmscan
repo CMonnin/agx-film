@@ -248,7 +248,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         scan_preview "$(find_device)" "$pv"
         viewer_pid=""
         if [[ -n ${DISPLAY:-} ]] && command -v feh >/dev/null; then
-            feh --title "filmscan preview" "$pv" & viewer_pid=$!
+            feh -F --scale-down --image-bg black --title "filmscan preview" "$pv" & viewer_pid=$!
         else
             echo "preview saved to $pv"
         fi
