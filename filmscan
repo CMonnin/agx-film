@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# filmscan — scanimage presets for the Epson V750 (epson2 backend).
+# filmscan — scan film on a SANE flatbed with a transparency unit, and keep an archive.
 #
 # Frames are scanned raw (Positive Film, no inversion) as 16-bit TIFF;
 # invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
 #
 # Usage:
 #   filmscan roll --format F --title T --film S --ei N --mount M [--camera C] [options]
-#                                    scan a roll of film (see below); 'mf' also works
+#                                    scan a roll of film (see below)
 #   filmscan ls [--camera C]         table of all rolls
 #   filmscan verify                  check every roll's raw scans against sha256sums
 #   filmscan fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
@@ -14,21 +14,21 @@
 #                                    correct a roll's details: roll.json, folder name,
 #                                    the raw TIFFs' tags (pixels untouched, verified)
 #                                    and their checksums, all together; logged
-#   filmscan preview                 low-res scan of the whole 8x10 bed -> preview.png
+#   filmscan preview                 low-res scan of the whole bed -> preview.png
 #   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
 #   filmscan areas                   list saved areas
 #   filmscan save-area NAME L,T,W,H  save an area (mm, measured from preview)
 #
 # roll options:
-#   --camera C      e.g. rb67, hasselblad, om-2 (default for --format 35: om-2)
+#   --camera C      e.g. rb67, hasselblad, om-2 (default: CAMERA_35 for --format 35)
 #   --format F      35, 645, 6x6, 6x7 or 6x9
 #   --title T       what the roll is of, e.g. harbour-walk
 #   --film S        e.g. hp5, kentmere400
 #   --ei N          speed it was shot at (always, even at box speed); "unknown" if not known
-#   --mount M       how the film sat on the bed: glass (bare), sleeve (PrintFile) or holder
+#   --mount M       how the film sat on the bed: glass (bare), sleeve or holder
 #   --dev D         developer, e.g. id11, mq, rodinal
 #   --shot DATE     when it was shot: 2026, 2026-11, 2026-10..2026-11 (stored as EDTF)
-#   --lens L        e.g. 65mm, or 65mm,127mm (default per camera: rb67 65mm, om-2 50mm)
+#   --lens L        e.g. 65mm, or 65mm,127mm (default per camera: LENS in the config)
 #   --id NNNN       roll ID; an existing ID adds another bed to that roll.
 #                   Default: next free ID, which you confirm and write on the sleeve.
 #   --old-label L   number written on the sleeve before IDs, e.g. 4.1
@@ -39,31 +39,45 @@
 #   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
 #
 # Presets:
-#   contact         8x10 bed, colour 16-bit, 600 dpi
-#   contact-bw      8x10 bed, gray 16-bit, 600 dpi
-#   contact-full    8x10 bed, colour 16-bit, 2400 dpi (~2.7 GB raw, slow)
-#   contact-full-bw 8x10 bed, gray 16-bit, 2400 dpi (~0.9 GB raw, ~13 min)
+#   contact         whole bed, colour 16-bit, 600 dpi
+#   contact-bw      whole bed, gray 16-bit, 600 dpi
+#   contact-full    whole bed, colour 16-bit, 2400 dpi (8x10 bed: ~2.7 GB raw, slow)
+#   contact-full-bw whole bed, gray 16-bit, 2400 dpi (8x10 bed: ~0.9 GB raw)
 #   35-colour       frame, colour 16-bit, 3200 dpi
 #   35-bw           frame, gray 16-bit, 3200 dpi
 #   120-colour      frame, colour 16-bit, 2400 dpi
 #   120-bw          frame, gray 16-bit, 2400 dpi
 #
-# Film lies directly on the glass (no holder); every preset scans the 8x10 bed.
+# Without --area every preset scans the whole bed.
 # Frame presets need --area, measured in mm from 'filmscan preview'.
 #
 # Presets write <root>/<date>_<roll>/<preset>_NN.tif (+ scan.log).
 # Every raw scan is then recompressed losslessly (deflate, verified bit-exact)
 # and gets a <name>_proof.jpg (6000 px) via filmscan-positive.
-# Env: FILMSCAN_DIR overrides the output root ($HOME/film_scans).
+# Config: ~/.config/filmscan/config (bash, optional; see config.example):
+#   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35.
+# Env: FILMSCAN_DIR and FILMSCAN_SCANNER override the config.
 
 set -euo pipefail
 
-OUT_ROOT=${FILMSCAN_DIR:-$HOME/film_scans}
-AREAS_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan/areas
+CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan
+AREAS_FILE=$CONFIG_DIR/areas
+
+# Defaults, overridable in the config file.
+FILMSCAN_DIR_DEFAULT=$HOME/film_scans
+SCANNER=""                                         # scanimage device; "" = first found
+SCAN_OPTS=(--source TPU8x10 --film-type "Positive Film")  # epson2 film options
+declare -A LENS=()                                 # default lens per camera
+CAMERA_35=""                                       # default --camera for --format 35
+_env_dir=${FILMSCAN_DIR:-}
+FILMSCAN_DIR=""
+# shellcheck source=/dev/null
+[[ -f $CONFIG_DIR/config ]] && source "$CONFIG_DIR/config"
+OUT_ROOT=${_env_dir:-${FILMSCAN_DIR:-$FILMSCAN_DIR_DEFAULT}}
+SCANNER=${FILMSCAN_SCANNER:-$SCANNER}
+
 PREVIEW_DPI=75
 ROLL_FORMATS="35 645 6x6 6x7 6x9"
-declare -A DEFAULT_LENS=([rb67]=65mm [om-2]=50mm)
-DEFAULT_35_CAMERA=om-2
 export VIPS_WARNING=0
 
 # A shell left in a moved/deleted folder (e.g. an old roll folder) breaks python and
@@ -74,14 +88,15 @@ if [[ ! -d ${PWD:-} ]] || ! (cd . && /usr/bin/pwd) >/dev/null 2>&1; then
 fi
 
 die() { echo "filmscan: $*" >&2; exit 1; }
-# Desktop popup (dunst under bspwm); silently skipped if unavailable.
+# Desktop popup via notify-send; silently skipped if unavailable.
 notify() { command -v notify-send >/dev/null && notify-send -a filmscan "$@" 2>/dev/null || true; }
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
 
 find_device() {
+    [[ -n $SCANNER ]] && { echo "$SCANNER"; return; }
     local d
-    d=$(scanimage -L 2>/dev/null | sed -n "s/^device \`\(epson2:[^']*\)'.*/\1/p" | head -1)
-    [[ -n $d ]] || die "no epson2 scanner found (is it on and plugged in?)"
+    d=$(scanimage -L 2>/dev/null | sed -n "s/^device \`\([^']*\)'.*/\1/p" | head -1)
+    [[ -n $d ]] || die "no scanner found (is it on and plugged in? see 'scanimage -L')"
     echo "$d"
 }
 
@@ -128,11 +143,11 @@ compress_raw() {
     fi
 }
 
-# Scan the 8x10 bed at preview resolution.
+# Scan the whole bed at preview resolution.
 scan_preview() {
     local dev=$1 out=$2
-    echo "preview: 8x10 bed at ${PREVIEW_DPI} dpi -> $out"
-    scanimage -d "$dev" --source TPU8x10 --film-type "Positive Film" \
+    echo "preview: whole bed at ${PREVIEW_DPI} dpi -> $out"
+    scanimage -d "$dev" "${SCAN_OPTS[@]}" \
         --mode Color --depth 8 --resolution $PREVIEW_DPI \
         --format=png --progress -o "$out"
 }
@@ -278,7 +293,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             *) die "roll: unknown option '$1' (try --help)" ;;
         esac
     done
-    [[ -z $camera && $format == 35 ]] && camera=$DEFAULT_35_CAMERA
+    [[ -z $camera && $format == 35 ]] && camera=$CAMERA_35
     for v in camera format title film ei mount; do
         [[ -n ${!v} ]] || die "roll: --$v is required (try --help)"
     done
@@ -286,7 +301,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
     [[ $ei =~ ^[0-9]+$ || $ei == unknown ]] || die "roll: --ei must be a number, e.g. 400, or unknown"
     if [[ $ei == unknown ]]; then ei_json=null; else ei_json=$ei; fi
     [[ $mount =~ ^(glass|sleeve|holder)$ ]] || die "roll: --mount must be glass, sleeve or holder"
-    [[ -z $lens ]] && lens=${DEFAULT_LENS[$camera]:-}
+    [[ -z $lens ]] && lens=${LENS[$camera]:-}
     [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "roll: --lens e.g. 65mm or 65mm,127mm"
 
     if [[ $colour -eq 1 ]]; then cmd=contact-full; else cmd=contact-full-bw; fi
@@ -390,7 +405,7 @@ out=$(printf '%s/%s%02d.tif' "$dir" "$stem" "$n")
 label=${roll:-$(basename "$dir")}
 
 dev=$(find_device)
-args=(-d "$dev" --source TPU8x10 --film-type "Positive Film"
+args=(-d "$dev" "${SCAN_OPTS[@]}"
       --mode "$mode" --depth 16 --resolution "$dpi"
       "${area_args[@]}" "${extra[@]}" --format=tiff --progress -o "$out")
 

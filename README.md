@@ -1,11 +1,47 @@
 # filmscan
 
-Film scanning with the Epson Perfection V750 (SANE `epson2` backend; it reports as "GT-X900").
-Scans land on `~/film_scans/` (override with `FILMSCAN_DIR`), one folder per roll.
+Scan film on a flatbed scanner and keep an orderly archive of it: one folder per roll, the raw
+16-bit scan as the preservation master, checksums, and JPEG proofs.
 
-The scans are proofs and an archive for darkroom printing: the raw 16-bit negative scan of the
-whole bed is the archive and the editing source (darktable negadoctor); a JPEG positive is the
-proof for picking what to print.
+It drives any [SANE](http://www.sane-project.org/) scanner with a transparency unit through
+`scanimage`. It was built on an Epson Perfection V750 (`epson2` backend), and its defaults suit
+that scanner; for another, set the scanner's film options in the config (see
+[Configuration](#configuration)).
+
+The idea: the raw negative scan of the whole bed is the archive and the editing source (e.g.
+darktable's negadoctor or RawTherapee's Film Negative); a levelled JPEG positive is the proof for
+picking frames to print or edit.
+
+## Install
+
+Needs bash, Python 3 with NumPy, SANE (`scanimage`), libvips, libtiff's tools (`tiffcmp`,
+`tiffset`) and jq. Optional: feh (placement preview) and notify-send (desktop popups).
+
+```sh
+# Arch
+sudo pacman -S sane python-numpy libvips libtiff jq feh libnotify
+# Debian / Ubuntu
+sudo apt install sane-utils python3-numpy libvips-tools libtiff-tools jq feh libnotify-bin
+
+git clone https://github.com/CMonnin/filmscan.git
+cd filmscan
+ln -s "$PWD/filmscan" "$PWD/filmscan-positive" "$PWD/filmscan-split" ~/.local/bin/
+```
+
+The scripts call each other by name, so they need to be on your `PATH`.
+
+## Configuration
+
+Optional: copy `config.example` to `~/.config/filmscan/config` and edit it. It sets:
+
+- `FILMSCAN_DIR`: where rolls are stored (default `~/film_scans`).
+- `SCANNER`: the `scanimage` device (default: the first one `scanimage -L` lists).
+- `SCAN_OPTS`: the options that select the film/transparency unit. The default,
+  `--source TPU8x10 --film-type "Positive Film"`, is for the `epson2` backend. For other scanners
+  look up the equivalents with `scanimage -d DEVICE --help`.
+- `LENS`, `CAMERA_35`: a default lens per camera, and a default camera for 35mm rolls.
+
+The environment variables `FILMSCAN_DIR` and `FILMSCAN_SCANNER` override the config.
 
 ## Scanning a roll: `filmscan roll`
 
@@ -14,29 +50,28 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
             --dev id11 --shot 2026-11 --mount glass
 ```
 
-1. Proposes the next roll ID (e.g. `0007`): confirm, and write it on the PrintFile sleeve.
-2. Scans a 75 dpi preview and shows it fullscreen in feh (press `q` to close it). Check that strips all run the same way, in roll order,
-   clear of the edges and each other, then confirm, or answer `r` to preview again after moving
-   the film. `--no-preview` skips this.
-3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour), about 13 min.
+1. Proposes the next roll ID (e.g. `0007`): confirm, and write it on the negative sleeve.
+2. Scans a 75 dpi preview and shows it fullscreen in feh (press `q` to close it; without feh the
+   path is printed). Check that strips all run the same way, in roll order, clear of the edges and
+   each other, then confirm, or answer `r` to preview again after moving the film. `--no-preview`
+   skips this.
+3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour).
 4. Tags the TIFF (ImageDescription) with the roll details and adds the scan to `roll.json`.
 5. Recompresses the raw with lossless deflate, keeping it only if `tiffcmp` finds the pixels
    identical (about 40% smaller), then records its SHA-256 in `sha256sums`.
 6. Writes a 6000 px JPEG proof.
 
-`filmscan mf` is an older name for the same command.
-
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
 
 `--mount` (required) records how the film sat on the bed for that scan: `glass` (bare on the
-glass), `sleeve` (in its PrintFile page) or `holder`. `filmscan ls` shows it, so rolls worth
-re-scanning once there is a holder are easy to find.
+glass), `sleeve` (in its sleeve page) or `holder`. `filmscan ls` shows it, so rolls worth
+re-scanning in a holder are easy to find.
 
-Formats: `35`, `645`, `6x6`, `6x7`, `6x9`. For `35`, `--camera` defaults to `om-2`.
+Formats: `35`, `645`, `6x6`, `6x7`, `6x9`.
 
 Options: `--dev` (optional), `--shot 2026 | 2026-11 | 2026-10..2026-11` (optional, stored as
-EDTF `2026-10/2026-11`), `--lens 65mm[,127mm]` (default per camera: rb67 65mm, om-2 50mm),
-`--old-label 4.1` (the number written on the sleeve before IDs).
+EDTF `2026-10/2026-11`), `--lens 65mm[,127mm]` (optional; default from `LENS` in the config),
+`--old-label 4.1` (a number written on the sleeve before you used roll IDs).
 
 ## Archive layout
 
@@ -47,17 +82,16 @@ descriptive lives in `roll.json`, so names never need changing when a detail is 
 
 ```
 film_scans/
-  0006_rb67_candid-portraits-headshots/
+  0006_rb67_candid-portraits/
     0006_scan01.tif          raw full-bed scan: the preservation master
     0006_scan01_proof.jpg    6000 px proof
     0006_scan01_split.jpg    where filmscan-split put the frame boxes
-    0006_check01.tif         (older rolls) low-res placement check scan
     0006_frames/0006-07.tif  frame 7 (+ 0006-07_proof.jpg); "0006-07" is the frame's ID
     roll.json  sha256sums  scan.log
 ```
 
 - `roll.json`: id, camera, title, shot, format, film, ei, dev, lens, colour, old_label, scans
-  (file, preset, scanned, mount, frames). It's the source of truth; an index or print log is built from it.
+  (file, preset, scanned, mount, frames). It's the source of truth; build an index or print log from it.
 - `filmscan fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
   `--shot`, `--lens`, `--old-label`): corrects a roll's details everywhere at once: `roll.json`, the
   folder name, and the raw TIFFs' tags (on a copy, swapped in only if `tiffcmp` finds the pixels
@@ -68,14 +102,14 @@ film_scans/
 - Frames are numbered by position, in reading order: vertical strips left to right with frames top
   to bottom; horizontal strips top to bottom with frames left to right. Lay strips in roll order
   so this matches the roll. A second bed's frames continue the numbering.
-- `~/Pictures/film_scans` links here. Import into darktable from one path only.
 
 ## Scripts
 
 - `filmscan`: `roll` plus `scanimage` presets (contact sheets, frames, preview). Run `filmscan --help`.
-  There's no film holder: film lies on the glass and every preset scans the 8x10 bed.
-  Frame presets take an `--area` in mm measured from `filmscan preview`. Every scan is compressed
-  and gets a proof as in steps 5–6 above (no checksum outside a roll folder).
+  Without `--area`, every preset scans the whole bed. Frame presets take an `--area` in mm measured
+  from `filmscan preview`. Every scan is compressed and gets a proof as in steps 5–6 above (no
+  checksum outside a roll folder). When a scan finishes or fails it shows a desktop popup via
+  `notify-send`, if available.
 - `filmscan-positive`: inverts a raw 16-bit negative scan into a levelled 6000 px `_proof.jpg`
   (`--tiff` also writes a full-size 16-bit positive; it isn't kept by default because it can be rebuilt
   from the raw). Levels are set once for the whole image: the black point is the film base (65535 if
@@ -84,35 +118,30 @@ film_scans/
   full-bed proof; split them for per-frame levels.
 - `filmscan-split`: cuts a full-bed scan into one TIFF per frame (+ a per-frame proof) and writes
   `<scan>_split.jpg` with the boxes drawn in; `--dry-run` writes only that. In a roll folder it reads
-  the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Manual, on demand: run it when you need frame files. Strips may run top to bottom or left to
-  right (as in a 35mm PrintFile page; it works out which, `--orient v|h` overrides), all the same
-  way, with bed or sleeve showing between them; when it can't see the gaps between frames it cuts each strip
-  evenly, which works if the frames are evenly spaced. Crops aren't deskewed.
-- `holder/`: OpenSCAD model of a 3D-printable film holder (not printed yet).
+  the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Run it
+  when you need frame files. Strips may run top to bottom or left to right (as in a 35mm sleeve
+  page; it works out which, `--orient v|h` overrides), all the same way, with bed or sleeve showing
+  between them; when it can't see the gaps between frames it cuts each strip evenly, which works if
+  the frames are evenly spaced. Crops aren't deskewed.
+- `holder/`: OpenSCAD model of a 3D-printable film holder for the V750's 8x10 film area (untested).
 
-When a scan finishes or fails, `filmscan` shows a desktop popup via `notify-send` (dunst on bspwm).
-The success popup includes how long the scan took. Previews and argument errors don't notify.
-Without `notify-send` (e.g. over SSH), it skips the popup.
+## Scanning tips
 
-## Install
-
-```sh
-git clone git@github.com:CMonnin/filmscan.git ~/filmscan
-sudo pacman -S sane python-numpy libvips libtiff jq feh libnotify
-ln -s ~/filmscan/filmscan ~/.local/bin/
-ln -s ~/filmscan/filmscan-positive ~/.local/bin/
-ln -s ~/filmscan/filmscan-split ~/.local/bin/
-```
-
-## Notes
+Measured on an Epson V750; other scanners will differ in the details.
 
 - Take the reflective mat out of the lid for film. Take strips out of their sleeves to scan.
-- Film goes **shiny base side down** on the glass. Otherwise the scan is mirrored; fix it with `filmscan-positive --flip`.
-- Lay strips all the same way (top to bottom, or left to right as in a 35mm PrintFile page), about 1 cm below the top (reference-arrow) edge, a few mm apart and
-  clear of the side edges. The 8x10 film area is 203 x 254 mm: three 120 strips across; a 645 roll
-  (16 frames) needs two beds. 35mm: strips of 6 (~230 mm) just fit lengthwise, five across, so a
-  36-exposure roll (6 strips) needs two beds. 35mm curls more: weight the strip ends so they lie flat.
+- Film goes **shiny base side down** on the glass. Otherwise the scan is mirrored; fix it with
+  `filmscan-positive --flip`.
+- Lay strips all the same way (top to bottom, or left to right as in a 35mm sleeve page), about
+  1 cm below the top (reference-arrow) edge, a few mm apart and clear of the side edges. The V750's
+  8x10 film area is 203 x 254 mm: three 120 strips across; a 645 roll (16 frames) needs two beds.
+  35mm: strips of 6 (~230 mm) just fit lengthwise, five across, so a 36-exposure roll (6 strips)
+  needs two beds. 35mm curls more: weight the strip ends so they lie flat.
 - The film lamp warms up for about 30 s before the first scan.
 - `--focus` has no measurable effect; only the physical film height changes focus.
 - `--brightness` is rejected at 16-bit depth. Expect the film base to read close to 65535.
 - A full-res B&W bed (2400 dpi) takes about 13 min: 0.9 GB raw, about 0.5 GB after compression.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

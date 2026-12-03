@@ -13,7 +13,7 @@ Usage: filmscan-split SCAN.tif [--format F] [--orient auto|v|h] [--margin MM]
   --flip         passed to filmscan-positive (film scanned base side up)
 
 Give it the raw negative scan (e.g. 0006_scan01.tif). Strips run either top to
-bottom or left to right (as in a 35mm PrintFile page), all the same way, with some
+bottom or left to right (as in a 35mm sleeve page), all the same way, with some
 bed or sleeve showing between them.
 Writes SCAN_split.jpg next to the scan (the bed with the boxes drawn in, a
 filled corner on the first frame of each strip) and one TIFF per frame, each with

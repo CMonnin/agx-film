@@ -28,7 +28,7 @@ import numpy as np
 BED = 65000          # pixels at/above this are treated as empty bed (no film)
 BASE_PCT = 99.5      # fallback film-base percentile, if no base peak is found
 PEAK_MIN = 0.01      # a film-base peak holds at least this fraction of film pixels
-SLEEVE = 62000       # empty PrintFile sleeve over bare bed reads ~64000: not film base
+SLEEVE = 62000       # empty sleeve over bare bed reads ~64000: not film base
 DMAX_PCT = 0.5       # densest-highlight percentile
 CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
 OPAQUE = 256         # pixels below this are holder/tape/marker, not image

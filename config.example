@@ -1,0 +1,23 @@
+# filmscan config: copy to ~/.config/filmscan/config and edit.
+# It is sourced by bash, so use bash syntax. Every setting is optional.
+
+# Where rolls are stored (default: ~/film_scans). The FILMSCAN_DIR environment
+# variable overrides this.
+#FILMSCAN_DIR=/mnt/storage/film_scans
+
+# scanimage device, as listed by 'scanimage -L' (default: the first one found).
+# The FILMSCAN_SCANNER environment variable overrides this.
+#SCANNER="epson2:libusb:001:004"
+
+# Options that make the scanner read film through its transparency unit, as
+# a positive (no inversion). The default suits the epson2 backend (Perfection
+# V700/V750 and similar). For another scanner, see 'scanimage -d DEVICE --help'
+# for its source and film options.
+#SCAN_OPTS=(--source TPU8x10 --film-type "Positive Film")
+#SCAN_OPTS=(--source "Transparency Adapter")
+
+# Default lens per camera, used when 'filmscan roll' gets no --lens.
+#LENS=([rb67]=65mm [om-2]=50mm)
+
+# Default --camera for --format 35.
+#CAMERA_35=om-2
