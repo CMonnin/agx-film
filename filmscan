@@ -19,7 +19,7 @@
 #   --format F      35, 645, 6x6, 6x7 or 6x9
 #   --title T       what the roll is of, e.g. harbour-walk
 #   --film S        e.g. hp5, kentmere400
-#   --ei N          speed it was shot at (always, even at box speed)
+#   --ei N          speed it was shot at (always, even at box speed); "unknown" if not known
 #   --mount M       how the film sat on the bed: glass (bare), sleeve (PrintFile) or holder
 #   --dev D         developer, e.g. id11, mq, rodinal
 #   --shot DATE     when it was shot: 2026, 2026-11, 2026-10..2026-11 (stored as EDTF)
@@ -171,7 +171,7 @@ case $cmd in
         { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tmount"
           for d in "${dirs[@]}"; do
               jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
-                  [.id, .camera, .title, (.shot // "-"), .format, .film, .ei,
+                  [.id, .camera, .title, (.shot // "-"), .format, .film, (.ei // "?"),
                    (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
                    (.scans | length),
                    ([.scans[] | select(.preset | startswith("contact-full")) | .mount // "?"]
@@ -219,7 +219,8 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         [[ -n ${!v} ]] || die "roll: --$v is required (try --help)"
     done
     [[ " $ROLL_FORMATS " == *" $format "* ]] || die "roll: --format must be one of: $ROLL_FORMATS"
-    [[ $ei =~ ^[0-9]+$ ]] || die "roll: --ei must be a number, e.g. 400"
+    [[ $ei =~ ^[0-9]+$ || $ei == unknown ]] || die "roll: --ei must be a number, e.g. 400, or unknown"
+    if [[ $ei == unknown ]]; then ei_json=null; else ei_json=$ei; fi
     [[ $mount =~ ^(glass|sleeve|holder)$ ]] || die "roll: --mount must be glass, sleeve or holder"
     [[ -z $lens ]] && lens=${DEFAULT_LENS[$camera]:-}
     [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "roll: --lens e.g. 65mm or 65mm,127mm"
@@ -245,7 +246,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
     if [[ ${#found[@]} -eq 1 ]]; then
         dir=${found[0]%/}
         # Another bed of an existing roll: its recorded details must match.
-        got=$(jq -r '"\(.camera) \(.format) \(.film) \(.ei)"' "$dir/roll.json")
+        got=$(jq -r '"\(.camera) \(.format) \(.film) \(.ei // "unknown")"' "$dir/roll.json")
         [[ $got == "$camera $format $film $ei" ]] || \
             die "roll: roll $id is '$got' (camera format film ei), not '$camera $format $film $ei'"
         echo "adding a bed to $(basename "$dir")"
@@ -342,7 +343,7 @@ took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 if [[ -n $roll_json ]]; then
     tiffset -s 270 "$meta" "$out" >/dev/null
     [[ -f $roll_json ]] || jq -n --arg id "$id" --arg c "$camera" --arg t "$title" \
-        --arg shot "$shot" --arg f "$format" --arg s "$film" --argjson e "$ei" \
+        --arg shot "$shot" --arg f "$format" --arg s "$film" --argjson e "$ei_json" \
         --arg d "$mdev" --arg lens "$lens" --argjson col "$colour" --arg old "$old_label" \
         'def opt: if . == "" then null else . end;
          {id:$id, camera:$c, title:$t, shot:($shot|opt), format:$f, film:$s, ei:$e,
