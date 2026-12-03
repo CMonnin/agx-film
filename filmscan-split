@@ -5,7 +5,7 @@ Usage: filmscan-split SCAN.tif [--format F] [--margin MM] [--dry-run]
                                [--no-positive] [--flip]
 
   --format F     645, 6x6, 6x7, 6x9 or 35. Default: the format in roll.json
-                 next to the scan (written by 'filmscan mf').
+                 next to the scan (written by 'filmscan roll').
   --margin MM    border kept around each frame (default 2)
   --dry-run      only write the overlay, no crops
   --no-positive  skip the per-frame proofs
@@ -18,7 +18,7 @@ filled corner on the first frame of each strip) and one TIFF per frame, each wit
 a _proof.jpg levelled for that frame. Frames are numbered strip by strip (left
 to right), top to bottom in each strip, so lay strips in roll order.
 
-In a roll folder (roll.json from 'filmscan mf'), frames go to <id>_frames/<id>-NN.tif
+In a roll folder (roll.json from 'filmscan roll'), frames go to <id>_frames/<id>-NN.tif
 and numbering continues across beds: scan02's frames follow scan01's, so split
 the beds in order. Elsewhere: SCAN_frames/SCAN_fNN.tif.
 

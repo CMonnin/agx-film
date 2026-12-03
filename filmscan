@@ -5,8 +5,8 @@
 # invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
 #
 # Usage:
-#   filmscan mf --camera C --format F --title T --film S --ei N [options]
-#                                    scan a medium-format roll (see below)
+#   filmscan roll --format F --title T --film S --ei N [--camera C] [options]
+#                                    scan a roll of film (see below); 'mf' also works
 #   filmscan ls [--camera C]         table of all rolls
 #   filmscan verify                  check every roll's raw scans against sha256sums
 #   filmscan preview                 low-res scan of the whole 8x10 bed -> preview.png
@@ -14,15 +14,15 @@
 #   filmscan areas                   list saved areas
 #   filmscan save-area NAME L,T,W,H  save an area (mm, measured from preview)
 #
-# mf options:
-#   --camera C      e.g. rb67, hasselblad
-#   --format F      645, 6x6, 6x7 or 6x9
+# roll options:
+#   --camera C      e.g. rb67, hasselblad, om-2 (default for --format 35: om-2)
+#   --format F      35, 645, 6x6, 6x7 or 6x9
 #   --title T       what the roll is of, e.g. harbour-walk
 #   --film S        e.g. hp5, kentmere400
 #   --ei N          speed it was shot at (always, even at box speed)
 #   --dev D         developer, e.g. id11, mq, rodinal
 #   --shot DATE     when it was shot: 2026, 2026-11, 2026-10..2026-11 (stored as EDTF)
-#   --lens L        e.g. 65mm, or 65mm,127mm (default per camera: rb67 65mm)
+#   --lens L        e.g. 65mm, or 65mm,127mm (default per camera: rb67 65mm, om-2 50mm)
 #   --id NNNN       roll ID; an existing ID adds another bed to that roll.
 #                   Default: next free ID, which you confirm and write on the sleeve.
 #   --old-label L   number written on the sleeve before IDs, e.g. 4.1
@@ -30,7 +30,7 @@
 #   --no-preview    skip the placement check
 #   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. The roll's details go
 #   in roll.json there (the source of truth) and in the TIFF's ImageDescription.
-#   e.g. filmscan mf --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11
+#   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11
 #
 # Presets:
 #   contact         8x10 bed, colour 16-bit, 600 dpi
@@ -55,8 +55,9 @@ set -euo pipefail
 OUT_ROOT=${FILMSCAN_DIR:-$HOME/film_scans}
 AREAS_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan/areas
 PREVIEW_DPI=75
-MF_FORMATS="645 6x6 6x7 6x9"
-declare -A DEFAULT_LENS=([rb67]=65mm)
+ROLL_FORMATS="35 645 6x6 6x7 6x9"
+declare -A DEFAULT_LENS=([rb67]=65mm [om-2]=50mm)
+DEFAULT_35_CAMERA=om-2
 export VIPS_WARNING=0
 
 die() { echo "filmscan: $*" >&2; exit 1; }
@@ -182,7 +183,7 @@ case $cmd in
 esac
 
 dir="" meta="" roll_json="" stem=""
-if [[ $cmd == mf ]]; then
+if [[ $cmd == roll || $cmd == mf ]]; then
     camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label=""
     colour=0 do_preview=1
     while [[ $# -gt 0 ]]; do
@@ -199,23 +200,24 @@ if [[ $cmd == mf ]]; then
             --old-label) old_label=${2:?--old-label needs a value}; shift 2 ;;
             --colour|--color) colour=1; shift ;;
             --no-preview) do_preview=0; shift ;;
-            *) die "mf: unknown option '$1' (try --help)" ;;
+            *) die "roll: unknown option '$1' (try --help)" ;;
         esac
     done
+    [[ -z $camera && $format == 35 ]] && camera=$DEFAULT_35_CAMERA
     for v in camera format title film ei; do
-        [[ -n ${!v} ]] || die "mf: --$v is required (try --help)"
+        [[ -n ${!v} ]] || die "roll: --$v is required (try --help)"
     done
-    [[ " $MF_FORMATS " == *" $format "* ]] || die "mf: --format must be one of: $MF_FORMATS"
-    [[ $ei =~ ^[0-9]+$ ]] || die "mf: --ei must be a number, e.g. 400"
+    [[ " $ROLL_FORMATS " == *" $format "* ]] || die "roll: --format must be one of: $ROLL_FORMATS"
+    [[ $ei =~ ^[0-9]+$ ]] || die "roll: --ei must be a number, e.g. 400"
     [[ -z $lens ]] && lens=${DEFAULT_LENS[$camera]:-}
-    [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "mf: --lens e.g. 65mm or 65mm,127mm"
+    [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "roll: --lens e.g. 65mm or 65mm,127mm"
 
     if [[ $colour -eq 1 ]]; then cmd=contact-full; else cmd=contact-full-bw; fi
 
     if [[ -n $id ]]; then
-        [[ $id =~ ^[0-9]{4}$ ]] || die "mf: --id is 4 digits, e.g. 0007"
+        [[ $id =~ ^[0-9]{4}$ ]] || die "roll: --id is 4 digits, e.g. 0007"
         mapfile -t found < <(ls -d "$OUT_ROOT/${id}_"*/ 2>/dev/null)
-        [[ ${#found[@]} -le 1 ]] || die "mf: more than one folder for $id: ${found[*]}"
+        [[ ${#found[@]} -le 1 ]] || die "roll: more than one folder for $id: ${found[*]}"
     else
         # Highest ID in use by any NNNN_* folder, with or without roll.json.
         last=$(for d in "$OUT_ROOT"/[0-9][0-9][0-9][0-9]_*/; do
@@ -224,7 +226,7 @@ if [[ $cmd == mf ]]; then
         id=$(printf '%04d' $((10#${last:-0} + 1)))
         found=()
         read -r -p "New roll $id: write $id on the sleeve. Use $id? [Y/n] " ans \
-            || die "mf: no terminal to confirm; pass --id"
+            || die "roll: no terminal to confirm; pass --id"
         [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; pass --id to choose one"
     fi
 
@@ -233,7 +235,7 @@ if [[ $cmd == mf ]]; then
         # Another bed of an existing roll: its recorded details must match.
         got=$(jq -r '"\(.camera) \(.format) \(.film) \(.ei)"' "$dir/roll.json")
         [[ $got == "$camera $format $film $ei" ]] || \
-            die "mf: roll $id is '$got' (camera format film ei), not '$camera $format $film $ei'"
+            die "roll: roll $id is '$got' (camera format film ei), not '$camera $format $film $ei'"
         echo "adding a bed to $(basename "$dir")"
     else
         dir="$OUT_ROOT/${id}_${camera}_${title}"
@@ -255,7 +257,7 @@ if [[ $cmd == mf ]]; then
         rm -f "$pv"
         [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; fix placement and run again"
     fi
-    set --  # mf takes no roll name; dir is set
+    set --  # roll takes no roll name; dir is set
     stem="${id}_scan"
 else
     roll=${1:-}
@@ -324,7 +326,7 @@ fi
 echo "done: $out"
 took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 
-# Record the roll (mf): details in the TIFF and in roll.json.
+# Record the roll: details in the TIFF and in roll.json.
 if [[ -n $roll_json ]]; then
     tiffset -s 270 "$meta" "$out" >/dev/null
     [[ -f $roll_json ]] || jq -n --arg id "$id" --arg c "$camera" --arg t "$title" \

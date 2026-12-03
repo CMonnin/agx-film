@@ -7,10 +7,10 @@ The scans are proofs and an archive for darkroom printing: the raw 16-bit negati
 whole bed is the archive and the editing source (darktable negadoctor); a JPEG positive is the
 proof for picking what to print.
 
-## Medium format: `filmscan mf`
+## Scanning a roll: `filmscan roll`
 
 ```sh
-filmscan mf --camera rb67 --format 645 --title candid-portraits --film kentmere400 --ei 1600 \
+filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmere400 --ei 1600 \
             --dev id11 --shot 2026-11
 ```
 
@@ -23,10 +23,14 @@ filmscan mf --camera rb67 --format 645 --title candid-portraits --film kentmere4
    identical (about 40% smaller), then records its SHA-256 in `sha256sums`.
 6. Writes a 6000 px JPEG proof.
 
+`filmscan mf` is an older name for the same command.
+
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
 
+Formats: `35`, `645`, `6x6`, `6x7`, `6x9`. For `35`, `--camera` defaults to `om-2`.
+
 Options: `--dev` (optional), `--shot 2026 | 2026-11 | 2026-10..2026-11` (optional, stored as
-EDTF `2026-10/2026-11`), `--lens 65mm[,127mm]` (default per camera: rb67 65mm),
+EDTF `2026-10/2026-11`), `--lens 65mm[,127mm]` (default per camera: rb67 65mm, om-2 50mm),
 `--old-label 4.1` (the number written on the sleeve before IDs).
 
 ## Archive layout
@@ -57,7 +61,7 @@ film_scans/
 
 ## Scripts
 
-- `filmscan`: `mf` plus `scanimage` presets (contact sheets, frames, preview). Run `filmscan --help`.
+- `filmscan`: `roll` plus `scanimage` presets (contact sheets, frames, preview). Run `filmscan --help`.
   There's no film holder: film lies on the glass and every preset scans the 8x10 bed.
   Frame presets take an `--area` in mm measured from `filmscan preview`. Every scan is compressed
   and gets a proof as in steps 5–6 above (no checksum outside a roll folder).
@@ -93,7 +97,8 @@ ln -s ~/filmscan/filmscan-split ~/.local/bin/
 - Film goes **shiny base side down** on the glass. Otherwise the scan is mirrored; fix it with `filmscan-positive --flip`.
 - Lay strips top to bottom, about 1 cm below the top (reference-arrow) edge, a few mm apart and
   clear of the side edges. The 8x10 film area is 203 x 254 mm: three 120 strips across; a 645 roll
-  (16 frames) needs two beds.
+  (16 frames) needs two beds. 35mm: strips of 6 (~230 mm) just fit lengthwise, five across, so a
+  36-exposure roll (6 strips) needs two beds. 35mm curls more: weight the strip ends so they lie flat.
 - The film lamp warms up for about 30 s before the first scan.
 - `--focus` has no measurable effect; only the physical film height changes focus.
 - `--brightness` is rejected at 16-bit depth. Expect the film base to read close to 65535.
