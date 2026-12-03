@@ -267,7 +267,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             else
                 echo "preview saved to $pv"
             fi
-            echo "Strips top to bottom, in roll order from the left, clear of edges and each other?"
+            echo "Strips all running the same way, in roll order, clear of the edges and each other?"
             read -r -p "  y = scan full bed, r = preview again (after moving film), n = stop [Y/r/n] " ans || ans=n
             [[ -n $viewer_pid ]] && kill "$viewer_pid" 2>/dev/null || true
             [[ ${ans,,} == r* ]] || break

@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Split a contact scan (film strips on the glass) into one TIFF per frame.
 
-Usage: filmscan-split SCAN.tif [--format F] [--margin MM] [--dry-run]
-                               [--no-positive] [--flip]
+Usage: filmscan-split SCAN.tif [--format F] [--orient auto|v|h] [--margin MM]
+                               [--dry-run] [--no-positive] [--flip]
 
   --format F     645, 6x6, 6x7, 6x9 or 35. Default: the format in roll.json
                  next to the scan (written by 'filmscan roll').
+  --orient O     strips run v (top to bottom) or h (left to right); default auto
   --margin MM    border kept around each frame (default 2)
   --dry-run      only write the overlay, no crops
   --no-positive  skip the per-frame proofs
   --flip         passed to filmscan-positive (film scanned base side up)
 
-Give it the raw negative scan (e.g. 0006_scan01.tif). Strips must run top to
-bottom (along the long side of the bed), with some bed showing between them.
+Give it the raw negative scan (e.g. 0006_scan01.tif). Strips run either top to
+bottom or left to right (as in a 35mm PrintFile page), all the same way, with some
+bed or sleeve showing between them.
 Writes SCAN_split.jpg next to the scan (the bed with the boxes drawn in, a
 filled corner on the first frame of each strip) and one TIFF per frame, each with
-a _proof.jpg levelled for that frame. Frames are numbered strip by strip (left
-to right), top to bottom in each strip, so lay strips in roll order.
+a _proof.jpg levelled for that frame. Frames are numbered strip by strip in
+reading order: vertical strips left to right with frames top to bottom; horizontal
+strips top to bottom with frames left to right. Lay strips in roll order.
 
 In a roll folder (roll.json from 'filmscan roll'), frames go to <id>_frames/<id>-NN.tif
 and numbering continues across beds: scan02's frames follow scan01's, so split
@@ -42,6 +45,7 @@ FORMATS = {  # image area, mm: (across the strip, along the strip)
     "6x9": (56, 84),
     "35": (24, 36),
 }
+FILM_MM = {"35": 35}  # film width, mm (120: 61.5); strips about this wide
 GAP_MM = 4          # nominal gap between frames, for splitting gapless runs
 WORK_DPI = 100      # analysis resolution
 TEX_WIN_MM = 1.5    # window for local texture
@@ -82,12 +86,17 @@ def runs(flags):
 
 
 def parse_args(argv):
-    o = {"format": None, "margin": 2.0, "dry": False, "positive": True, "flip": False}
+    o = {"format": None, "orient": "auto", "margin": 2.0, "dry": False, "positive": True,
+         "flip": False}
     pos = []
     it = iter(argv)
     for a in it:
         if a == "--format":
             o["format"] = next(it, None)
+        elif a == "--orient":
+            o["orient"] = next(it, None)
+            if o["orient"] not in ("auto", "v", "h"):
+                sys.exit("filmscan-split: --orient is auto, v or h")
         elif a == "--margin":
             o["margin"] = float(next(it, "x"))
         elif a == "--dry-run":
@@ -182,6 +191,52 @@ def frames_in_strip(g, mask, x0, x1, ppmm, across, along):
     return [(l, t, r, b, ", ".join(n)) for l, t, r, b, n in frames]
 
 
+def find_frames(g, mask, dense, ppmm, across, along, film_mm):
+    """Strips run top to bottom in g. Returns (score, strips, frames, firsts):
+    score is the share of image density in runs about one film width wide."""
+    # Strips: column runs with dense (exposed) film, at least ~ a frame wide.
+    # Density only: sprocket holes, edge printing and sleeve seams are texture
+    # but not dense, so they don't join neighbouring strips. Runs much wider
+    # than one strip (strips touching) are cut evenly.
+    col = box_mean(dense.mean(0), max(1, round(1.5 * ppmm)))
+    strips, good = [], 0.0
+    pitch = film_mm + 2.5
+    for a, b in runs(col > 0.15):
+        wmm = (b - a) / ppmm
+        if wmm < 0.7 * across:
+            continue
+        if 0.75 * film_mm <= wmm <= 1.3 * film_mm:
+            good += col[a:b].sum()
+        n = max(1, round(wmm / pitch))
+        for i in range(n):
+            strips.append((a + (b - a) * i // n, a + (b - a) * (i + 1) // n))
+    score = good / max(col.sum(), 1e-9)
+    # Strips from all image content (texture or density) have better edges, as
+    # they include thin areas of the frames, but sprocket holes and sleeve
+    # seams can join strips. Use them when they agree with the density strips.
+    tcol = box_mean(mask.mean(0), max(1, round(1.5 * ppmm)))
+    tstrips = []
+    for a, b in runs(tcol > 0.15):
+        wmm = (b - a) / ppmm
+        if wmm < 0.7 * across:
+            continue
+        n = max(1, round(wmm / (across + 8)))
+        for i in range(n):
+            tstrips.append((a + (b - a) * i // n, a + (b - a) * (i + 1) // n))
+    mid = lambda st: (st[0] + st[1]) / 2
+    if len(tstrips) == len(strips) and all(
+            abs(mid(t) - mid(d)) < 0.3 * film_mm * ppmm for t, d in zip(tstrips, strips)):
+        strips = tstrips
+
+    frames, firsts = [], set()
+    for x0, x1 in strips:
+        fs = frames_in_strip(g, mask, x0, x1, ppmm, across, along)
+        if fs:
+            firsts.add(len(frames))
+        frames += fs
+    return score, len(strips), frames, firsts
+
+
 def main():
     src, o = parse_args(sys.argv[1:])
     if src.endswith("_positive.tif"):
@@ -208,28 +263,26 @@ def main():
     r = max(1, round(TEX_WIN_MM * ppmm / 2))
     mu = box_mean(g, r)
     std = np.sqrt(np.maximum(box_mean(g * g, r) - mu * mu, 0))
-    mask = (std > TEX_STD) | (mu < DENSE * base)
+    dense = mu < DENSE * base
+    mask = (std > TEX_STD) | dense
 
-    # Strips: column runs with content, at least ~ a frame wide; runs much
-    # wider than one strip (strips touching) are cut evenly.
-    col = box_mean(mask.mean(0), max(1, round(1.5 * ppmm)))
-    strips = []
-    for a, b in runs(col > 0.15):
-        wmm = (b - a) / ppmm
-        if wmm < 0.7 * across:
-            continue
-        n = max(1, round(wmm / (across + 8)))
-        for i in range(n):
-            strips.append((a + (b - a) * i // n, a + (b - a) * (i + 1) // n))
-    if not strips:
+    # Try strips running top to bottom (v) and, on the transposed image, left to
+    # right (h); keep the one whose strips are about one film width wide.
+    tries = {}
+    for orient in (["v", "h"] if o["orient"] == "auto" else [o["orient"]]):
+        gg, mm_, dd = (g, mask, dense) if orient == "v" else (g.T, mask.T, dense.T)
+        tries[orient] = find_frames(gg, mm_, dd, ppmm, across, along,
+                                    FILM_MM.get(o["format"], 61.5))
+    orient = max(tries, key=lambda k: tries[k][0])
+    score, nstrips, frames, firsts = tries[orient]
+    if not frames:
         sys.exit("filmscan-split: no film strips found")
-
-    frames, firsts = [], set()
-    for x0, x1 in strips:
-        fs = frames_in_strip(g, mask, x0, x1, ppmm, across, along)
-        if fs:
-            firsts.add(len(frames))
-        frames += fs
+    if orient == "h":  # back to image coordinates
+        frames = [(t, l, b, rr, note) for l, t, rr, b, note in frames]
+    if len(tries) > 1:
+        print(f"strips run {'top to bottom' if orient == 'v' else 'left to right'} "
+              f"(fit v {tries['v'][0]:.2f}, h {tries['h'][0]:.2f}; --orient to override)")
+    strips = range(nstrips)
 
     m = o["margin"]
     rects = []
