@@ -58,6 +58,11 @@ film_scans/
 
 - `roll.json`: id, camera, title, shot, format, film, ei, dev, lens, colour, old_label, scans
   (file, preset, scanned, mount, frames). It's the source of truth; an index or print log is built from it.
+- `filmscan fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
+  `--shot`, `--lens`, `--old-label`): corrects a roll's details everywhere at once: `roll.json`, the
+  folder name, and the raw TIFFs' tags (on a copy, swapped in only if `tiffcmp` finds the pixels
+  unchanged), then renews `sha256sums` and logs the change in `scan.log`. Refuses if the checksums
+  already fail.
 - `filmscan ls [--camera C]`: table of all rolls. `filmscan verify`: checks every raw against
   `sha256sums` (run it after any disk trouble).
 - Frames are numbered by position, in reading order: vertical strips left to right with frames top
