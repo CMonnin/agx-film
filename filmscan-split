@@ -241,6 +241,10 @@ def main():
     src, o = parse_args(sys.argv[1:])
     if src.endswith("_positive.tif"):
         sys.exit("filmscan-split: give the raw scan, not the _positive one")
+    me = next((sc for sc in (o["roll"] or {}).get("scans", [])
+               if sc["file"] == os.path.basename(src)), None)
+    if me and not me.get("preset", "").startswith("contact-full"):
+        sys.exit(f"filmscan-split: {me['file']} is a 600 dpi proof scan; only full scans are split")
     across, along = FORMATS[o["format"]]
     W, H, bands = (int(header(src, f)) for f in ("width", "height", "bands"))
     ppmm_full = float(header(src, "xres"))

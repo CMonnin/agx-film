@@ -58,7 +58,9 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
    path is printed). Check that strips all run the same way, in roll order, clear of the edges and
    each other, then confirm, or answer `r` to preview again after moving the film. `--no-preview`
    skips this.
-3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour).
+3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour), about 13 min. With `--res proof`
+   it scans at 600 dpi instead (about 2 min) as `<id>_checkNN.tif`: a contact sheet that catalogues
+   a roll cheaply. A full scan later with `--id` joins the same roll; proof scans aren't split.
 4. Adds the scan to `roll.json`.
 5. Recompresses the raw with lossless deflate, keeping it only if `tiffcmp` finds the pixels
    identical (about 40% smaller).
@@ -99,7 +101,8 @@ film_scans/
 ```
 
 - `roll.json`: the roll's index: schema, id, camera, title, shot, format, film, iso, ei, dev, lens,
-  colour, old_label, scans (file, preset, scanned, mount, frames, crops). `filmscan reindex [NNNN]`
+  colour, old_label, scans (file, preset, scanned, mount, frames, crops). `filmscan ls` shows `res`:
+  `proof` if a roll has only 600 dpi scans so far. `filmscan reindex [NNNN]`
   rebuilds it from the raw scans' embedded records.
 - `filmscan fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
   `--shot`, `--lens`, `--old-label`): corrects a roll's details everywhere at once: `roll.json`, the
@@ -134,11 +137,9 @@ record of everything above it (roll, scan, frame) as XMP, written by `filmscan-m
 
 ## Scripts
 
-- `filmscan`: `roll` plus `scanimage` presets (contact sheets, frames, preview). Run `filmscan --help`.
-  Without `--area`, every preset scans the whole bed. Frame presets take an `--area` in mm measured
-  from `filmscan preview`. Every scan is compressed and gets a proof as in steps 5–6 above (no
-  checksum outside a roll folder). When a scan finishes or fails it shows a desktop popup via
-  `notify-send`, if available.
+- `filmscan`: `roll`, the archive commands above, and `preview` (a 75 dpi look at the bed, not
+  archived). Every scan goes into the archive through `roll`. Run `filmscan --help`. When a scan
+  finishes or fails it shows a desktop popup via `notify-send`, if available.
 - `filmscan-positive`: inverts a raw 16-bit negative scan into a levelled 6000 px `_proof.jpg`
   (`--tiff` also writes a full-size 16-bit positive; it isn't kept by default because it can be rebuilt
   from the raw). Levels are set once for the whole image: the black point is the film base (65535 if

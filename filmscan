@@ -17,10 +17,7 @@
 #                                    pixels verified unchanged, checksums renewed); logged
 #   filmscan reindex [NNNN]          rebuild roll.json from the files' embedded records
 #   filmscan films                   the film list (stock and box ISO)
-#   filmscan preview                 low-res scan of the whole bed -> preview.png
-#   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
-#   filmscan areas                   list saved areas
-#   filmscan save-area NAME L,T,W,H  save an area (mm, measured from preview)
+#   filmscan preview [FILE]          75 dpi look at the bed -> preview.png (not archived)
 #
 # roll options:
 #   --camera C      e.g. rb67, hasselblad, om-2 (default: CAMERA_35 for --format 35)
@@ -37,6 +34,9 @@
 #   --id NNNN       roll ID; an existing ID adds another bed to that roll.
 #                   Default: next free ID, which you confirm and write on the sleeve.
 #   --old-label L   number written on the sleeve before IDs, e.g. 4.1
+#   --res R         full (default): whole bed at 2400 dpi, the archive scan -> <id>_scanNN.tif
+#                   proof: whole bed at 600 dpi, a quick contact sheet -> <id>_checkNN.tif
+#                   (catalogues a roll cheaply; a later full scan with --id joins it)
 #   --colour        colour instead of B&W
 #   --no-preview    skip the placement check
 #   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. Every file carries the
@@ -44,22 +44,10 @@
 #   from the files with 'filmscan reindex'.
 #   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
 #
-# Presets:
-#   contact         whole bed, colour 16-bit, 600 dpi
-#   contact-bw      whole bed, gray 16-bit, 600 dpi
-#   contact-full    whole bed, colour 16-bit, 2400 dpi (8x10 bed: ~2.7 GB raw, slow)
-#   contact-full-bw whole bed, gray 16-bit, 2400 dpi (8x10 bed: ~0.9 GB raw)
-#   35-colour       frame, colour 16-bit, 3200 dpi
-#   35-bw           frame, gray 16-bit, 3200 dpi
-#   120-colour      frame, colour 16-bit, 2400 dpi
-#   120-bw          frame, gray 16-bit, 2400 dpi
-#
-# Without --area every preset scans the whole bed.
-# Frame presets need --area, measured in mm from 'filmscan preview'.
-#
-# Presets write <root>/<date>_<roll>/<preset>_NN.tif (+ scan.log).
-# Every raw scan is then recompressed losslessly (deflate, verified bit-exact)
-# and gets a <name>_proof.jpg (6000 px) via filmscan-positive.
+# Scans are 16-bit (B&W: gray; --colour: RGB) of the whole bed: full 2400 dpi
+# (~0.9 GB raw B&W, ~13 min), proof 600 dpi (~2 min). Every raw scan is then
+# recompressed losslessly (deflate, verified bit-exact) and gets a
+# <name>_proof.jpg (6000 px) via filmscan-positive.
 # Config: ~/.config/filmscan/config (bash, optional; see config.example):
 #   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS.
 # Env: FILMSCAN_DIR and FILMSCAN_SCANNER override the config.
@@ -67,7 +55,6 @@
 set -euo pipefail
 
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan
-AREAS_FILE=$CONFIG_DIR/areas
 
 # Defaults, overridable in the config file.
 FILMSCAN_DIR_DEFAULT=$HOME/film_scans
@@ -105,20 +92,6 @@ find_device() {
     d=$(scanimage -L 2>/dev/null | sed -n "s/^device \`\([^']*\)'.*/\1/p" | head -1)
     [[ -n $d ]] || die "no scanner found (is it on and plugged in? see 'scanimage -L')"
     echo "$d"
-}
-
-# Resolve --area value: either a saved name or L,T,W,H in mm.
-resolve_area() {
-    local a=$1
-    if [[ $a =~ ^[0-9.]+,[0-9.]+,[0-9.]+,[0-9.]+$ ]]; then
-        echo "$a"
-    else
-        [[ -f $AREAS_FILE ]] || die "no saved areas; use 'filmscan save-area'"
-        local v
-        v=$(sed -n "s/^$a=//p" "$AREAS_FILE" | tail -1)
-        [[ -n $v ]] || die "unknown area '$a' (see 'filmscan areas')"
-        echo "$v"
-    fi
 }
 
 # A name field: lowercase, spaces and _ -> '-' (_ separates fields), then only
@@ -189,19 +162,6 @@ shift
 
 case $cmd in
     -h|--help|help) usage ;;
-    areas)
-        [[ -f $AREAS_FILE ]] && cat "$AREAS_FILE" || echo "(none saved)"
-        exit 0 ;;
-    save-area)
-        [[ $# -eq 2 ]] || die "usage: filmscan save-area NAME L,T,W,H"
-        [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "area name: letters, digits, - and _ only"
-        resolve_area "$2" >/dev/null
-        mkdir -p "$(dirname "$AREAS_FILE")"
-        touch "$AREAS_FILE"
-        sed -i "/^$1=/d" "$AREAS_FILE"
-        echo "$1=$2" >> "$AREAS_FILE"
-        echo "saved $1=$2"
-        exit 0 ;;
     preview|preview-bed)
         scan_preview "$(find_device)" "${1:-preview.png}"
         echo "pixel -> mm: multiply by $(awk "BEGIN{printf \"%.4f\", 25.4/$PREVIEW_DPI}")"
@@ -211,13 +171,14 @@ case $cmd in
         [[ ${1:-} == --camera ]] && cam=${2:?--camera needs a value}
         mapfile -t dirs < <(roll_dirs)
         [[ ${#dirs[@]} -gt 0 ]] || { echo "(no rolls in $OUT_ROOT)"; exit 0; }
-        { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tmount"
+        { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tres\tmount"
           for d in "${dirs[@]}"; do
               jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
                   [.id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) | tostring))" else "" end),
                    (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
                    (.scans | length),
-                   ([.scans[] | select(.preset | startswith("contact-full")) | .mount // "?"]
+                   (if any(.scans[]; .preset | startswith("contact-full")) then "full" else "proof" end),
+                   ([.scans[] | .mount // "?"]
                     | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
           done; } | column -t -s $'\t'
         exit 0 ;;
@@ -300,7 +261,7 @@ esac
 dir="" meta="" roll_json="" stem=""
 if [[ $cmd == roll || $cmd == mf ]]; then
     camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label="" mount="" new_film=""
-    colour=0 do_preview=1
+    colour=0 do_preview=1 res=full
     while [[ $# -gt 0 ]]; do
         case $1 in
             --camera) camera=$(slug camera "${2:?--camera needs a value}"); shift 2 ;;
@@ -315,6 +276,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             --id)     id=${2:?--id needs a value}; shift 2 ;;
             --old-label) old_label=${2:?--old-label needs a value}; shift 2 ;;
             --mount)  mount=${2:?--mount needs a value}; shift 2 ;;
+            --res)    res=${2:?--res needs full or proof}; shift 2 ;;
             --colour|--color) colour=1; shift ;;
             --no-preview) do_preview=0; shift ;;
             *) die "roll: unknown option '$1' (try --help)" ;;
@@ -334,7 +296,9 @@ if [[ $cmd == roll || $cmd == mf ]]; then
     [[ -z $lens ]] && lens=${LENS[$camera]:-}
     [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "roll: --lens e.g. 65mm or 65mm,127mm"
 
-    if [[ $colour -eq 1 ]]; then cmd=contact-full; else cmd=contact-full-bw; fi
+    [[ $res =~ ^(full|proof)$ ]] || die "roll: --res must be full or proof"
+    if [[ $res == full ]]; then cmd=contact-full; else cmd=contact; fi
+    [[ $colour -eq 1 ]] || cmd+=-bw
 
     if [[ -n $id ]]; then
         [[ $id =~ ^[0-9]{4}$ ]] || die "roll: --id is 4 digits, e.g. 0007"
@@ -384,61 +348,31 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; fix placement and run again"
     fi
     set --  # roll takes no roll name; dir is set
-    stem="${id}_scan"
+    if [[ $res == full ]]; then stem="${id}_scan"; else stem="${id}_check"; fi
 else
-    roll=${1:-}
-    [[ -n $roll ]] || die "missing roll name, e.g. filmscan $cmd hp5-roll03"
-    shift
+    die "unknown command '$cmd' (try --help)"
 fi
 
-# --- scan presets ---
+# --- the scan ---
 case $cmd in
-    contact)         frame=0; mode=Color; dpi=600 ;;
-    contact-bw)      frame=0; mode=Gray;  dpi=600 ;;
-    contact-full)    frame=0; mode=Color; dpi=2400 ;;
-    contact-full-bw) frame=0; mode=Gray;  dpi=2400 ;;
-    35-colour)       frame=1; mode=Color; dpi=3200 ;;
-    35-bw)           frame=1; mode=Gray;  dpi=3200 ;;
-    120-colour)      frame=1; mode=Color; dpi=2400 ;;
-    120-bw)          frame=1; mode=Gray;  dpi=2400 ;;
-    *) die "unknown preset '$cmd' (try --help)" ;;
+    contact)         mode=Color; dpi=600 ;;
+    contact-bw)      mode=Gray;  dpi=600 ;;
+    contact-full)    mode=Color; dpi=2400 ;;
+    contact-full-bw) mode=Gray;  dpi=2400 ;;
 esac
 
-area="" full=0 extra=()
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --area) area=$(resolve_area "${2:?--area needs a value}"); shift 2 ;;
-        --full) full=1; shift ;;
-        --) shift; extra=("$@"); break ;;
-        *) die "unknown option '$1'" ;;
-    esac
-done
-
-# Frame presets over the whole bed are multi-GB; require an explicit area.
-if [[ -z $area && $frame -eq 1 && $full -eq 0 ]]; then
-    die "frame presets need --area (or --full for the whole bed, 1-5 GB). Run 'filmscan preview' to measure."
-fi
-
-area_args=()
-if [[ -n $area ]]; then
-    IFS=, read -r l t w h <<< "$area"
-    area_args=(-l "$l" -t "$t" -x "$w" -y "$h")
-fi
-
-[[ -n $dir ]] || dir="$OUT_ROOT/$(date +%F)_$roll"
-[[ -n $stem ]] || stem="${cmd}_"
 mkdir -p "$dir"
 n=1
 while [[ -e $(printf '%s/%s%02d.tif' "$dir" "$stem" "$n") ]]; do ((n++)); done
 out=$(printf '%s/%s%02d.tif' "$dir" "$stem" "$n")
-label=${roll:-$(basename "$dir")}
+label=$(basename "$dir")
 
 dev=$(find_device)
 args=(-d "$dev" "${SCAN_OPTS[@]}"
       --mode "$mode" --depth 16 --resolution "$dpi"
-      "${area_args[@]}" "${extra[@]}" --format=tiff --progress -o "$out")
+      --format=tiff --progress -o "$out")
 
-echo "$cmd: $mode 16-bit, ${dpi} dpi${area:+, area $area} -> $out"
+echo "$cmd: $mode 16-bit, ${dpi} dpi -> $out"
 printf '%s  scanimage' "$(date '+%F %T')" >> "$dir/scan.log"
 printf ' %q' "${args[@]}" >> "$dir/scan.log"
 echo >> "$dir/scan.log"
