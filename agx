@@ -297,6 +297,8 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         esac
     done
     [[ -z $camera && $format == 35 ]] && camera=$CAMERA_35
+    # --new-film name=iso on its own also means --film name.
+    [[ -z $film && $new_film =~ ^([a-z0-9-]+)= ]] && film=${BASH_REMATCH[1]}
     if [[ -n $frame ]]; then
         # One neg of an existing roll: its details come from roll.json.
         frame=${frame,,}
