@@ -1,0 +1,23 @@
+# exiftool config for filmscan's XMP: the filmscan namespace (schema version,
+# per-file UUID, full record as JSON) and dcterms:created (EDTF shot date).
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::XMP::Main' => {
+        filmscan => { SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::filmscan' } },
+        dcterms  => { SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::dcterms' } },
+    },
+);
+%Image::ExifTool::UserDefined::filmscan = (
+    GROUPS    => { 0 => 'XMP', 1 => 'XMP-filmscan', 2 => 'Image' },
+    NAMESPACE => { 'filmscan' => 'https://github.com/CMonnin/filmscan/ns/1.0/' },
+    WRITABLE  => 'string',
+    Schema    => {},
+    UUID      => {},
+    Record    => {},
+);
+%Image::ExifTool::UserDefined::dcterms = (
+    GROUPS    => { 0 => 'XMP', 1 => 'XMP-dcterms', 2 => 'Other' },
+    NAMESPACE => { 'dcterms' => 'http://purl.org/dc/terms/' },
+    WRITABLE  => 'string',
+    created   => {},
+);
+1;

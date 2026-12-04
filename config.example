@@ -19,6 +19,10 @@
 # Default lens per camera, used when 'filmscan roll' gets no --lens.
 #LENS=([rb67]=65mm [om-2]=50mm)
 
+# Film list: stock -> box ISO. --film only takes films listed here;
+# 'filmscan roll --new-film name=iso' appends one to this file.
+#FILMS=([hp5]=400 [kentmere400]=400 [kodak-400tx]=400)
+
 # Default --camera for --format 35.
 #CAMERA_35=om-2
 

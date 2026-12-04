@@ -8,12 +8,15 @@
 #   filmscan roll --format F --title T --film S --ei N --mount M [--camera C] [options]
 #                                    scan a roll of film (see below)
 #   filmscan ls [--camera C]         table of all rolls
-#   filmscan verify                  check every roll's raw scans against sha256sums
+#   filmscan verify                  check every roll's raw scans against sha256sums,
+#                                    and every file's embedded metadata against roll.json
 #   filmscan fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
 #                [--dev D] [--shot DATE] [--lens L] [--old-label L]
 #                                    correct a roll's details: roll.json, folder name,
-#                                    the raw TIFFs' tags (pixels untouched, verified)
-#                                    and their checksums, all together; logged
+#                                    and every file's embedded metadata (raw TIFFs:
+#                                    pixels verified unchanged, checksums renewed); logged
+#   filmscan reindex [NNNN]          rebuild roll.json from the files' embedded records
+#   filmscan films                   the film list (stock and box ISO)
 #   filmscan preview                 low-res scan of the whole bed -> preview.png
 #   filmscan <preset> <roll> [--area NAME|L,T,W,H] [--full] [-- extra scanimage args]
 #   filmscan areas                   list saved areas
@@ -23,8 +26,10 @@
 #   --camera C      e.g. rb67, hasselblad, om-2 (default: CAMERA_35 for --format 35)
 #   --format F      35, 645, 6x6, 6x7 or 6x9
 #   --title T       what the roll is of, e.g. harbour-walk
-#   --film S        e.g. hp5, kentmere400
-#   --ei N          speed it was shot at (always, even at box speed); "unknown" if not known
+#   --film S        a film from the list (FILMS in the config; 'filmscan films')
+#   --new-film S=N  add a film to the list with its box ISO, e.g. delta3200=3200
+#   --ei N          speed it was shot at (always, even at box speed); "unknown" if not known.
+#                   The box ISO comes from the film list; the push is worked out.
 #   --mount M       how the film sat on the bed: glass (bare), sleeve or holder
 #   --dev D         developer, e.g. id11, mq, rodinal
 #   --shot DATE     when it was shot: 2026, 2026-11, 2026-10..2026-11 (stored as EDTF)
@@ -34,8 +39,9 @@
 #   --old-label L   number written on the sleeve before IDs, e.g. 4.1
 #   --colour        colour instead of B&W
 #   --no-preview    skip the placement check
-#   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. The roll's details go
-#   in roll.json there (the source of truth) and in the TIFF's ImageDescription.
+#   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. Every file carries the
+#   full record as XMP (filmscan-meta); roll.json is the roll's index, rebuildable
+#   from the files with 'filmscan reindex'.
 #   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
 #
 # Presets:
@@ -55,7 +61,7 @@
 # Every raw scan is then recompressed losslessly (deflate, verified bit-exact)
 # and gets a <name>_proof.jpg (6000 px) via filmscan-positive.
 # Config: ~/.config/filmscan/config (bash, optional; see config.example):
-#   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35.
+#   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS.
 # Env: FILMSCAN_DIR and FILMSCAN_SCANNER override the config.
 
 set -euo pipefail
@@ -69,6 +75,7 @@ SCANNER=""                                         # scanimage device; "" = firs
 SCAN_OPTS=(--source TPU8x10 --film-type "Positive Film")  # epson2 film options
 declare -A LENS=()                                 # default lens per camera
 CAMERA_35=""                                       # default --camera for --format 35
+declare -A FILMS=()                                # film list: stock -> box ISO
 _env_dir=${FILMSCAN_DIR:-}
 FILMSCAN_DIR=""
 # shellcheck source=/dev/null
@@ -128,6 +135,22 @@ shot_date() {
     local d='[0-9]{4}(-[0-9]{2})?[?~]?' v=${1/../\/}
     [[ $v =~ ^$d(/$d)?$ ]] || die "--shot '$1': use 2026, 2026-11 or 2026-10..2026-11"
     echo "$v"
+}
+
+# A film from the list; dies with a hint otherwise.
+check_film() {
+    [[ -n ${FILMS[$1]:-} ]] || die "film '$1' isn't in the film list ('filmscan films'); add it with --new-film $1=ISO"
+}
+
+# --new-film NAME=ISO: add to the list in the config file.
+add_film() {
+    [[ $1 =~ ^([a-z0-9-]+)=([0-9]+)$ ]] || die "--new-film: use name=iso, e.g. delta3200=3200"
+    local name=${BASH_REMATCH[1]} iso=${BASH_REMATCH[2]}
+    [[ -z ${FILMS[$name]:-} ]] || die "--new-film: $name is already in the list (ISO ${FILMS[$name]})"
+    mkdir -p "$CONFIG_DIR"
+    echo "FILMS[$name]=$iso" >> "$CONFIG_DIR/config"
+    FILMS[$name]=$iso
+    echo "added $name (ISO $iso) to the film list in $CONFIG_DIR/config"
 }
 
 # Rewrite a raw scan with lossless deflate; keep it only if the pixels match.
@@ -191,12 +214,25 @@ case $cmd in
         { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tmount"
           for d in "${dirs[@]}"; do
               jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
-                  [.id, .camera, .title, (.shot // "-"), .format, .film, (.ei // "?"),
+                  [.id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) | tostring))" else "" end),
                    (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
                    (.scans | length),
                    ([.scans[] | select(.preset | startswith("contact-full")) | .mount // "?"]
                     | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
           done; } | column -t -s $'\t'
+        exit 0 ;;
+    films)
+        [[ ${#FILMS[@]} -gt 0 ]] || { echo "(no films; add with filmscan roll --new-film name=iso)"; exit 0; }
+        for f in "${!FILMS[@]}"; do echo -e "$f\tISO ${FILMS[$f]}"; done | sort | column -t -s $'\t'
+        exit 0 ;;
+    reindex)
+        if [[ -n ${1:-} ]]; then
+            mapfile -t ds < <(ls -d "$OUT_ROOT/${1}_"*/ 2>/dev/null)
+            [[ ${#ds[@]} -eq 1 ]] || die "reindex: expected one folder for $1"
+        else
+            mapfile -t ds < <(roll_dirs)
+        fi
+        for d in "${ds[@]}"; do filmscan-meta reindex "${d%/}"; done
         exit 0 ;;
     fix)
         id=${1:-}; shift || true
@@ -210,7 +246,9 @@ case $cmd in
         while [[ $# -gt 0 ]]; do
             v=${2:?$1 needs a value}
             case $1 in
-                --title|--camera|--film|--dev) k=${1#--}; v=$(slug "$k" "$v") ;;
+                --title|--camera|--dev) k=${1#--}; v=$(slug "$k" "$v") ;;
+                --film) k=film; v=$(slug film "$v"); check_film "$v"
+                    args+=(--argjson iso "${FILMS[$v]}"); filt+=" | .iso = \$iso" ;;
                 --format) k=format
                     [[ " $ROLL_FORMATS " == *" $v "* ]] || die "fix: --format must be one of: $ROLL_FORMATS" ;;
                 --ei) k=ei
@@ -240,21 +278,8 @@ case $cmd in
             [[ -e $new ]] && die "fix: $new already exists"
             mv -n "$dir" "$new"; dir=$new
         fi
-        # Rewrite each raw's tag on a copy, check the pixels are unchanged, swap it in.
-        while read -r f; do
-            [[ -f $dir/$f ]] || continue
-            meta=$(jq -r --arg f "$f" '"filmscan id=\(.id) camera=\(.camera) format=\(.format) title=\(.title) film=\(.film) ei=\(.ei // "unknown") dev=\(.dev // "-") shot=\(.shot // "-") lens=\((.lens // []) | if length == 0 then "-" else join(",") end) mount=\(([.scans[] | select(.file == $f) | .mount] | first) // "-")"' "$dir/roll.json")
-            tmp="$dir/.$f.fix.tmp"
-            cp "$dir/$f" "$tmp"
-            tiffset -s 270 "$meta" "$tmp" >/dev/null
-            if tiffcmp -t "$dir/$f" "$tmp" >/dev/null; then
-                mv "$tmp" "$dir/$f"; echo "retagged $f"
-            else
-                rm -f "$tmp"; die "fix: pixels differ after retagging $f; left as it was"
-            fi
-        done < <(awk '{print $2}' "$dir/sha256sums")
-        (cd "$dir" && awk '{print $2}' sha256sums | xargs sha256sum > sha256sums.tmp && mv sha256sums.tmp sha256sums)
-        echo "$(date '+%F %T')  fix: ${what[*]} (roll.json, folder, TIFF tags updated; pixels verified unchanged; checksums renewed)" >> "$dir/scan.log"
+        # Every file's embedded record: raws on a copy, pixels verified, checksums renewed.
+        filmscan-meta sync "$dir" --log "fix: ${what[*]}"
         echo "fixed $(basename "$dir"): ${what[*]}"
         exit 0 ;;
     verify)
@@ -266,14 +291,15 @@ case $cmd in
             else
                 echo "$(basename "$d"): FAILED"; bad=1
             fi
+            filmscan-meta check "$d" || bad=1
         done < <(roll_dirs)
-        echo "$n roll(s) verified"
+        echo "$n roll(s) verified (checksums)"
         exit $bad ;;
 esac
 
 dir="" meta="" roll_json="" stem=""
 if [[ $cmd == roll || $cmd == mf ]]; then
-    camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label="" mount=""
+    camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label="" mount="" new_film=""
     colour=0 do_preview=1
     while [[ $# -gt 0 ]]; do
         case $1 in
@@ -281,6 +307,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             --format) format=${2:?--format needs a value}; shift 2 ;;
             --title)  title=$(slug title "${2:?--title needs a value}"); shift 2 ;;
             --film)   film=$(slug film "${2:?--film needs a value}"); shift 2 ;;
+            --new-film) new_film=${2:?--new-film needs name=iso}; shift 2 ;;
             --ei)     ei=${2:?--ei needs a value}; shift 2 ;;
             --dev)    mdev=$(slug dev "${2:?--dev needs a value}"); shift 2 ;;
             --shot)   shot=$(shot_date "${2:?--shot needs a value}"); shift 2 ;;
@@ -298,6 +325,9 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         [[ -n ${!v} ]] || die "roll: --$v is required (try --help)"
     done
     [[ " $ROLL_FORMATS " == *" $format "* ]] || die "roll: --format must be one of: $ROLL_FORMATS"
+    [[ -n $new_film ]] && add_film "$new_film"
+    check_film "$film"
+    iso=${FILMS[$film]}
     [[ $ei =~ ^[0-9]+$ || $ei == unknown ]] || die "roll: --ei must be a number, e.g. 400, or unknown"
     if [[ $ei == unknown ]]; then ei_json=null; else ei_json=$ei; fi
     [[ $mount =~ ^(glass|sleeve|holder)$ ]] || die "roll: --mount must be glass, sleeve or holder"
@@ -333,7 +363,6 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         dir="$OUT_ROOT/${id}_${camera}_${title}"
     fi
     roll_json="$dir/roll.json"
-    meta="filmscan id=$id camera=$camera format=$format title=$title film=$film ei=$ei dev=${mdev:--} shot=${shot:--} lens=${lens:--} mount=$mount"
 
     if [[ $do_preview -eq 1 ]]; then
         pv=$(mktemp --suffix=.png)
@@ -423,14 +452,14 @@ fi
 echo "done: $out"
 took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 
-# Record the roll: details in the TIFF and in roll.json.
+# Record the scan in roll.json (the roll's index); its embedded metadata follows below.
 if [[ -n $roll_json ]]; then
-    tiffset -s 270 "$meta" "$out" >/dev/null
     [[ -f $roll_json ]] || jq -n --arg id "$id" --arg c "$camera" --arg t "$title" \
         --arg shot "$shot" --arg f "$format" --arg s "$film" --argjson e "$ei_json" \
         --arg d "$mdev" --arg lens "$lens" --argjson col "$colour" --arg old "$old_label" \
+        --argjson iso "$iso" \
         'def opt: if . == "" then null else . end;
-         {id:$id, camera:$c, title:$t, shot:($shot|opt), format:$f, film:$s, ei:$e,
+         {schema:1, id:$id, camera:$c, title:$t, shot:($shot|opt), format:$f, film:$s, iso:$iso, ei:$e,
           dev:($d|opt), lens:($lens | if . == "" then [] else split(",") end),
           colour:($col == 1), old_label:($old|opt), scans:[]}' > "$roll_json"
     tmpj=$(mktemp)
@@ -443,9 +472,10 @@ fi
 echo "compressing raw (lossless) ..."
 compress_raw "$out" || notify -u critical "Compression failed" "$(basename "$out") kept uncompressed"
 
-# Fixity: checksum of the preservation master, as stored.
+# Embedded metadata (pixels verified unchanged) and the master's checksum.
 if [[ -n $roll_json ]]; then
-    (cd "$dir" && sha256sum "$(basename "$out")" >> sha256sums)
+    filmscan-meta sync "$dir" --log "scan $(basename "$out")" \
+        || notify -u critical "Metadata failed" "$(basename "$out"): run filmscan-meta sync"
 fi
 
 if ! filmscan-positive "$out"; then
@@ -453,4 +483,5 @@ if ! filmscan-positive "$out"; then
     notify -u critical "Proof failed" "$(basename "$out") (raw scan kept)"
     exit 0
 fi
+[[ -n $roll_json ]] && { filmscan-meta sync "$dir" --log "proof" || true; }
 notify "Scan done ($took)" "$label/$(basename "$out")"

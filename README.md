@@ -14,21 +14,22 @@ picking frames to print or edit.
 
 ## Install
 
-Needs bash, Python 3 with NumPy, SANE (`scanimage`), libvips, libtiff's tools (`tiffcmp`,
-`tiffset`) and jq. Optional: feh (placement preview) and notify-send (desktop popups).
+Needs bash, Python 3 with NumPy, SANE (`scanimage`), libvips, libtiff's tools (`tiffcmp`),
+exiftool and jq. Optional: feh (placement preview) and notify-send (desktop popups).
 
 ```sh
 # Arch
-sudo pacman -S sane python-numpy libvips libtiff jq feh libnotify
+sudo pacman -S sane python-numpy libvips libtiff perl-image-exiftool jq feh libnotify
 # Debian / Ubuntu
-sudo apt install sane-utils python3-numpy libvips-tools libtiff-tools jq feh libnotify-bin
+sudo apt install sane-utils python3-numpy libvips-tools libtiff-tools libimage-exiftool-perl jq feh libnotify-bin
 
 git clone https://github.com/CMonnin/filmscan.git
 cd filmscan
-ln -s "$PWD/filmscan" "$PWD/filmscan-positive" "$PWD/filmscan-split" ~/.local/bin/
+ln -s "$PWD/filmscan" "$PWD/filmscan-positive" "$PWD/filmscan-split" "$PWD/filmscan-meta" ~/.local/bin/
 ```
 
-The scripts call each other by name, so they need to be on your `PATH`.
+The scripts call each other by name, so they need to be on your `PATH`. `filmscan-meta` finds
+`filmscan.exiftool` (the XMP namespace) next to its real path, so link it rather than copy it.
 
 ## Configuration
 
@@ -40,6 +41,8 @@ Optional: copy `config.example` to `~/.config/filmscan/config` and edit it. It s
   `--source TPU8x10 --film-type "Positive Film"`, is for the `epson2` backend. For other scanners
   look up the equivalents with `scanimage -d DEVICE --help`.
 - `LENS`, `CAMERA_35`: a default lens per camera, and a default camera for 35mm rolls.
+- `FILMS`: the film list, stock -> box ISO, e.g. `FILMS=([hp5]=400 [kentmere400]=400)`. `--film`
+  only takes films on it; `filmscan roll --new-film delta3200=3200` adds one. `filmscan films` lists it.
 
 The environment variables `FILMSCAN_DIR` and `FILMSCAN_SCANNER` override the config.
 
@@ -56,12 +59,17 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
    each other, then confirm, or answer `r` to preview again after moving the film. `--no-preview`
    skips this.
 3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour).
-4. Tags the TIFF (ImageDescription) with the roll details and adds the scan to `roll.json`.
+4. Adds the scan to `roll.json`.
 5. Recompresses the raw with lossless deflate, keeping it only if `tiffcmp` finds the pixels
-   identical (about 40% smaller), then records its SHA-256 in `sha256sums`.
-6. Writes a 6000 px JPEG proof.
+   identical (about 40% smaller).
+6. Embeds the full record in the TIFF (see Metadata), again verified, and records its SHA-256 in
+   `sha256sums`.
+7. Writes a 6000 px JPEG proof, which gets the record too.
 
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
+
+`--ei` is the speed you shot at (EI), not the film's ISO. The box ISO comes from the film list and
+the push is worked out from the two, so `filmscan ls` shows e.g. `1600 (+2)`.
 
 `--mount` (required) records how the film sat on the bed for that scan: `glass` (bare on the
 glass), `sleeve` (in its sleeve page) or `holder`. `filmscan ls` shows it, so rolls worth
@@ -77,7 +85,7 @@ EDTF `2026-10/2026-11`), `--lens 65mm[,127mm]` (optional; default from `LENS` in
 
 Flat, one folder per roll, named `<id>_<camera>_<title>`. The ID is a 4-digit running number with
 no meaning, the same number as on the sleeve, so negative and files always match. Everything
-descriptive lives in `roll.json`, so names never need changing when a detail is corrected.
+descriptive lives in the files' metadata, so names never need changing when a detail is corrected.
 `_` separates fields, `-` joins words inside a field.
 
 ```
@@ -90,15 +98,36 @@ film_scans/
     roll.json  sha256sums  scan.log
 ```
 
-- `roll.json`: id, camera, title, shot, format, film, ei, dev, lens, colour, old_label, scans
-  (file, preset, scanned, mount, frames). It's the source of truth; build an index or print log from it.
+- `roll.json`: the roll's index: schema, id, camera, title, shot, format, film, iso, ei, dev, lens,
+  colour, old_label, scans (file, preset, scanned, mount, frames, crops). `filmscan reindex [NNNN]`
+  rebuilds it from the raw scans' embedded records.
 - `filmscan fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
   `--shot`, `--lens`, `--old-label`): corrects a roll's details everywhere at once: `roll.json`, the
-  folder name, and the raw TIFFs' tags (on a copy, swapped in only if `tiffcmp` finds the pixels
-  unchanged), then renews `sha256sums` and logs the change in `scan.log`. Refuses if the checksums
-  already fail.
+  folder name, and every file's embedded record (raw scans and frames on a copy, swapped in only if
+  `tiffcmp` finds the pixels unchanged), then renews `sha256sums` and logs the change in `scan.log`.
+  Refuses to touch a raw scan that already fails its checksum.
 - `filmscan ls [--camera C]`: table of all rolls. `filmscan verify`: checks every raw against
-  `sha256sums` (run it after any disk trouble).
+  `sha256sums`, and every file's embedded record against `roll.json` (run it after any disk trouble).
+
+## Metadata
+
+Like a DICOM file, every file describes itself: each raw scan, frame and proof carries the full
+record of everything above it (roll, scan, frame) as XMP, written by `filmscan-meta`.
+
+- Standard fields photo apps read: `dc:title`, `dc:identifier` (`0006_scan01`, `0006-07`),
+  `dc:subject` (film, developer, format, camera), EXIF `Model` (camera), `LensModel`,
+  `ExposureIndex` and `ISO` (the EI, with `SensitivityType` = exposure index), and `CreateDate`
+  (when it was scanned).
+- The `filmscan` namespace (`https://github.com/CMonnin/filmscan/ns/1.0/`): a schema version, a
+  UUID per file (kept through corrections, new for a rescan) and the complete record as JSON,
+  including the box ISO and push, where a frame was cut from (scan and crop) and what a proof
+  was made from.
+- Dates are never more precise than known. The shot date is EDTF (`2019`, `2026-11`,
+  `2019/2020`, `2026?`) in `dcterms:created`, and its start at the same precision in
+  `photoshop:DateCreated`. Raw scans and frames have no EXIF `DateTimeOriginal`, which would need a
+  made-up day and time. Proofs, as access copies, do get one (the start of the shot date) so photo
+  apps sort them by when they were shot; their record marks it as approximate.
+- `filmscan-meta show FILE` prints a file's record.
 - Frames are numbered by position, in reading order: vertical strips left to right with frames top
   to bottom; horizontal strips top to bottom with frames left to right. Lay strips in roll order
   so this matches the roll. A second bed's frames continue the numbering.

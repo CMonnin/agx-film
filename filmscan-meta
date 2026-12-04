@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Embedded metadata for a filmscan roll: every file describes itself.
+
+Usage:
+  filmscan-meta sync DIR [--log TEXT]   write each file's record where it differs
+  filmscan-meta check DIR               report files whose record differs (exit 1)
+  filmscan-meta reindex DIR             rebuild DIR/roll.json from the raw scans
+  filmscan-meta show FILE               print a file's embedded record
+
+Like a DICOM file, each raw scan, frame and proof carries the full record of
+everything above it (roll -> scan -> frame) as XMP: standard fields that photo
+apps read (dc:title, dc:identifier, dc:subject, EXIF Model, LensModel,
+ExposureIndex, CreateDate = when scanned) plus the complete record as JSON in
+the filmscan namespace, with a schema version and a UUID per file. roll.json
+is the roll's index: 'reindex' rebuilds it from the raw scans.
+
+Dates are never made more precise than known. The shot date is EDTF
+(2019, 2026-11, 2019/2020, 2026?) in dcterms:created, and its start at the
+same precision in photoshop:DateCreated. Only proofs (access copies) also get
+an EXIF DateTimeOriginal, the start of the shot date as a full timestamp, so
+photo apps sort them by when they were shot; their record says it's approximate.
+
+Raw scans and frames are rewritten on a copy, swapped in only if tiffcmp finds
+the pixels unchanged. A raw scan is only touched if it matches sha256sums
+first; its checksum is renewed after. Changes are logged in scan.log.
+"""
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import uuid as uuidlib
+from datetime import datetime
+
+SCHEMA = 1
+NS_CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "filmscan.exiftool")
+ROLL_KEYS = ["id", "camera", "title", "shot", "format", "film", "iso", "ei", "dev",
+             "lens", "colour", "old_label"]
+SCAN_KEYS = ["file", "preset", "scanned", "mount"]
+DPI = {"contact-full": 2400, "contact-full-bw": 2400, "contact": 600, "contact-bw": 600}
+
+
+def die(msg):
+    sys.exit(f"filmscan-meta: {msg}")
+
+
+def exiftool(*args, capture=True):
+    r = subprocess.run(["exiftool", "-config", NS_CONFIG, *args],
+                       capture_output=capture, text=True)
+    if r.returncode:
+        die(f"exiftool failed: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+
+
+def embedded(path):
+    """The file's record, or None if it has none (or an unreadable one)."""
+    out = exiftool("-b", "-XMP-filmscan:Record", path)
+    try:
+        return json.loads(out) if out.strip() else None
+    except json.JSONDecodeError:
+        return None
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 22), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_sums(d):
+    sums = {}
+    p = os.path.join(d, "sha256sums")
+    if os.path.exists(p):
+        for line in open(p):
+            h, _, name = line.rstrip("\n").partition("  ")
+            if name:
+                sums[name] = h
+    return sums
+
+
+def write_sums(d, sums):
+    p = os.path.join(d, "sha256sums")
+    with open(p + ".tmp", "w") as f:
+        for name in sorted(sums):
+            f.write(f"{sums[name]}  {name}\n")
+    os.replace(p + ".tmp", p)
+
+
+def log(d, text):
+    with open(os.path.join(d, "scan.log"), "a") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {text}\n")
+
+
+def push(roll):
+    """Stops pushed (+) or pulled (-) from box speed, to a third of a stop."""
+    if roll.get("ei") and roll.get("iso"):
+        return round(math.log2(roll["ei"] / roll["iso"]) * 3) / 3
+    return None
+
+
+def shot_start(shot):
+    """EDTF -> its start at the same precision: '2019/2020' -> '2019'."""
+    if not shot:
+        return None
+    return re.sub(r"[?~%]", "", shot.split("/")[0]) or None
+
+
+# --- what each file should carry -------------------------------------------
+
+def roll_part(roll):
+    r = {k: roll.get(k) for k in ROLL_KEYS}
+    r["push"] = push(roll)
+    return r
+
+
+def scan_part(sc):
+    s = {k: sc.get(k) for k in SCAN_KEYS}
+    s["dpi"] = DPI.get(sc.get("preset"))
+    return s
+
+
+def targets(d, roll):
+    """(path, kind, record without uuid) for every file of the roll."""
+    rid = roll["id"]
+    out = []
+    frame_no = 1
+    fdir = os.path.join(d, f"{rid}_frames")
+    for sc in roll["scans"]:
+        base = {"schema": SCHEMA, "roll": roll_part(roll), "scan": scan_part(sc)}
+        raw = os.path.join(d, sc["file"])
+        stem = os.path.splitext(sc["file"])[0]
+        out.append((raw, "master", {**base, "role": "master", "identifier": stem,
+                                    "derived_from": None}))
+        out.append((os.path.join(d, stem + "_proof.jpg"), "proof",
+                    {**base, "role": "proof", "identifier": stem + "_proof",
+                     "derived_from": sc["file"], "date_approximate": True}))
+        crops = sc.get("crops") or []
+        for i in range(sc.get("frames") or 0):
+            fid = f"{rid}-{frame_no:02d}"
+            fr = {"id": fid, "number": frame_no,
+                  "crop": crops[i] if i < len(crops) else None}
+            out.append((os.path.join(fdir, fid + ".tif"), "frame",
+                        {**base, "role": "frame", "identifier": fid, "frame": fr,
+                         "derived_from": sc["file"]}))
+            out.append((os.path.join(fdir, fid + "_proof.jpg"), "proof",
+                        {**base, "role": "proof", "identifier": fid + "_proof", "frame": fr,
+                         "derived_from": fid + ".tif", "date_approximate": True}))
+            frame_no += 1
+    return [t for t in out if os.path.exists(t[0])]
+
+
+def tag_args(rec, kind):
+    """exiftool arguments for the standard fields; empty values delete."""
+    roll, sc = rec["roll"], rec["scan"]
+    ei, p = roll.get("ei"), roll.get("push")
+    speed = (f"EI {ei}" + (f" ({p:+g})" if p else "")) if ei else "EI unknown"
+    desc = (f"{rec['identifier']} {roll['title']}: {roll['film']} {speed}"
+            + (f", {roll['dev']}" if roll.get("dev") else "")
+            + f", {roll['camera']} {roll['format']}"
+            + (f" {', '.join(roll['lens'])}" if roll.get("lens") else "")
+            + (f", shot {roll['shot']}" if roll.get("shot") else "")
+            + f", scanned {sc['scanned']}")
+    scanned = (sc.get("scanned") or "").replace("-", ":")
+    start = shot_start(roll.get("shot"))
+    a = ["-IFD0:ImageDescription=" + desc,
+         "-XMP-dc:Title=" + roll["title"],
+         "-XMP-dc:Identifier=" + rec["identifier"],
+         "-XMP-dc:Subject="]
+    for kw in (roll["film"], roll.get("dev"), roll["format"], roll["camera"]):
+        if kw:
+            a.append("-XMP-dc:Subject=" + kw)
+    a += ["-XMP-dcterms:created=" + (roll.get("shot") or ""),
+          "-XMP-photoshop:DateCreated=" + (start or ""),
+          "-IFD0:Model=" + roll["camera"],
+          "-ExifIFD:LensModel=" + ", ".join(roll.get("lens") or []),
+          "-ExifIFD:ExposureIndex=" + (str(ei) if ei else ""),
+          "-ExifIFD:ISO=" + (str(ei) if ei else ""),
+          "-ExifIFD:SensitivityType#=" + ("2" if ei else ""),
+          "-ExifIFD:CreateDate=" + scanned]
+    if kind == "proof":
+        # Access copy: a full timestamp so photo apps sort by when it was shot.
+        a.append("-ExifIFD:DateTimeOriginal=" +
+                 (datetime.strptime(start + "-01-01"[len(start) - 4:], "%Y-%m-%d")
+                  .strftime("%Y:%m:%d 00:00:00") if start else ""))
+    return a
+
+
+def write(path, kind, rec):
+    args = ["-q", "-q", "-m", *tag_args(rec, kind),
+            "-XMP-filmscan:Schema=" + str(SCHEMA),
+            "-XMP-filmscan:UUID=" + rec["uuid"],
+            "-XMP-filmscan:Record=" + json.dumps(rec, sort_keys=True)]
+    if kind == "proof":
+        exiftool("-overwrite_original", *args, path)
+        return
+    tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".meta.tmp")
+    try:
+        subprocess.run(["cp", "--preserve=mode", path, tmp], check=True)
+        exiftool("-overwrite_original", *args, tmp)
+        same = subprocess.run(["tiffcmp", "-t", path, tmp], capture_output=True).returncode == 0
+        if not same:
+            die(f"pixels differ after writing metadata to {path}; left as it was")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def plan(d):
+    rj = os.path.join(d, "roll.json")
+    if not os.path.exists(rj):
+        die(f"{d}: no roll.json")
+    roll = json.load(open(rj))
+    todo = []
+    for path, kind, want in targets(d, roll):
+        have = embedded(path)
+        uid = (have or {}).get("uuid") or str(uuidlib.uuid4())
+        want = {**want, "uuid": uid}
+        if have != want:
+            todo.append((path, kind, want))
+    return todo
+
+
+# --- commands ---------------------------------------------------------------
+
+def cmd_sync(d, note):
+    todo = plan(d)
+    if not todo:
+        print(f"{os.path.basename(d)}: metadata up to date")
+        return
+    sums = read_sums(d)
+    masters = [p for p, k, _ in todo if k == "master"]
+    for p in masters:
+        name = os.path.basename(p)
+        if name in sums and sha256(p) != sums[name]:
+            die(f"{name} doesn't match sha256sums; not touching it (run filmscan verify)")
+    for path, kind, rec in todo:
+        write(path, kind, rec)
+        if kind == "master":
+            # Renew its checksum straight away, so a later failure can't leave it stale.
+            sums[os.path.basename(path)] = sha256(path)
+            write_sums(d, sums)
+        print(f"wrote metadata: {os.path.relpath(path, d)}")
+    names = ", ".join(os.path.relpath(p, d) for p, _, _ in todo)
+    log(d, f"metadata ({note or 'sync'}): wrote record to {len(todo)} file(s): {names}"
+        + ("; pixels verified unchanged, checksums renewed" if masters else ""))
+
+
+def cmd_check(d):
+    todo = plan(d)
+    for path, _, _ in todo:
+        print(f"{os.path.basename(d)}: metadata out of date: {os.path.relpath(path, d)}")
+    return 1 if todo else 0
+
+
+def cmd_reindex(d):
+    rj = os.path.join(d, "roll.json")
+    old = json.load(open(rj)) if os.path.exists(rj) else {}
+    recs = []
+    for name in sorted(os.listdir(d)):
+        if re.fullmatch(r"\d{4}_(scan|check)\d\d\.tif", name):
+            rec = embedded(os.path.join(d, name))
+            if rec is None:
+                die(f"{name} has no embedded record; run 'filmscan-meta sync' first")
+            recs.append(rec)
+    if not recs:
+        die(f"{d}: no raw scans with records")
+    rolls = {json.dumps(r["roll"], sort_keys=True) for r in recs}
+    if len(rolls) > 1:
+        die(f"{d}: the raw scans disagree about the roll; fix it with 'filmscan fix'")
+    roll = {k: v for k, v in recs[0]["roll"].items() if k != "push"}
+    frames = {}
+    fdir = os.path.join(d, f"{roll['id']}_frames")
+    if os.path.isdir(fdir):
+        for name in sorted(os.listdir(fdir)):
+            if re.fullmatch(r"\d{4}-\d\d\.tif", name):
+                fr = embedded(os.path.join(fdir, name))
+                if fr:
+                    frames.setdefault(fr["derived_from"], []).append(fr["frame"])
+    scans = []
+    for r in sorted(recs, key=lambda r: r["scan"]["scanned"] or ""):
+        sc = {k: r["scan"][k] for k in SCAN_KEYS}
+        fs = sorted(frames.get(sc["file"], []), key=lambda f: f["number"])
+        if fs:
+            sc["frames"] = len(fs)
+            if any(f.get("crop") for f in fs):
+                sc["crops"] = [f.get("crop") for f in fs]
+        scans.append(sc)
+    new = {"schema": SCHEMA, **roll, "scans": scans}
+    if new == old:
+        print(f"{os.path.basename(d)}: roll.json already matches the files")
+        return
+    with open(rj + ".tmp", "w") as f:
+        json.dump(new, f, indent=2)
+        f.write("\n")
+    os.chmod(rj + ".tmp", 0o644)
+    os.replace(rj + ".tmp", rj)
+    log(d, "reindex: rebuilt roll.json from the raw scans' embedded records")
+    print(f"{os.path.basename(d)}: rebuilt roll.json")
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) < 2 or a[0] not in ("sync", "check", "reindex", "show"):
+        sys.exit(__doc__)
+    cmd, target = a[0], a[1].rstrip("/")
+    if cmd == "show":
+        rec = embedded(target)
+        if rec is None:
+            die(f"{target}: no filmscan record")
+        print(json.dumps(rec, indent=2, sort_keys=True))
+    elif cmd == "sync":
+        note = a[a.index("--log") + 1] if "--log" in a else ""
+        cmd_sync(target, note)
+    elif cmd == "check":
+        sys.exit(cmd_check(target))
+    else:
+        cmd_reindex(target)
+
+
+if __name__ == "__main__":
+    main()

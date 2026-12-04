@@ -377,11 +377,20 @@ def main():
         print(f"wrote {gpath}")
     if idx is not None:
         roll["scans"][idx]["frames"] = len(rects)
+        # Where each frame was cut from (full-res px L,T,W,H): embedded as provenance.
+        roll["scans"][idx]["crops"] = [list(map(int, r)) for r in rects]
         tmp = o["rj"] + ".tmp"
         with open(tmp, "w") as f:
             json.dump(roll, f, indent=2)
             f.write("\n")
+        os.chmod(tmp, 0o644)
         os.replace(tmp, o["rj"])
+        # Each frame and frame proof gets the full record (roll, scan, frame, crop).
+        sys.stdout.flush()
+        if subprocess.run(["filmscan-meta", "sync", os.path.dirname(o["rj"]),
+                           "--log", f"split {scan}"]).returncode:
+            print("filmscan-split: writing frame metadata failed; run filmscan-meta sync",
+                  file=sys.stderr)
 
 
 if __name__ == "__main__":
