@@ -21,3 +21,10 @@
 
 # Default --camera for --format 35.
 #CAMERA_35=om-2
+
+# Paper grade estimate (filmscan-positive --grade, filmscan-split). Multiply the
+# measured density range by DENSITY_SCALE (calibrate by scanning a step tablet
+# of known densities), then add GRADE_OFFSET grades (calibrate against frames
+# you've printed: positive if they needed harder paper than estimated).
+#DENSITY_SCALE=1.0
+#GRADE_OFFSET=0

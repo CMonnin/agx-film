@@ -346,14 +346,35 @@ def main():
                 p = os.path.join(outdir, fname(n) + ext)
                 if os.path.exists(p):
                     os.remove(p)
+    grades = {}
     for n, (L, T, rw, rh) in enumerate(rects, start):
         out = os.path.join(outdir, f"{fname(n)}.tif")
         vips("crop", src, f"{out}[compression=deflate]", L, T, rw, rh)
         print(f"wrote {out}")
         if o["positive"]:
-            cmd = ["filmscan-positive", out] + (["--flip"] if o["flip"] else [])
-            if subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode:
+            cmd = ["filmscan-positive", out, "--grade"] + (["--flip"] if o["flip"] else [])
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+            if r.returncode:
                 print(f"filmscan-split: proof failed for {out}", file=sys.stderr)
+            for line in r.stdout.splitlines():
+                if line.startswith("grade: density range"):
+                    grades[fname(n)] = line.removeprefix("grade: ")
+                    print(f"  {fname(n)}: {grades[fname(n)]}")
+    if grades:
+        # grades.txt in the frames folder: one line per frame, kept across beds.
+        gpath = os.path.join(outdir, "grades.txt")
+        old = {}
+        if os.path.exists(gpath):
+            for line in open(gpath):
+                k, _, v = line.rstrip("\n").partition("  ")
+                if k and not k.startswith("#"):
+                    old[k] = v
+        old.update(grades)
+        with open(gpath, "w") as f:
+            f.write("# estimated paper grade per frame (filmscan-positive --grade)\n")
+            for k in sorted(old):
+                f.write(f"{k}  {old[k]}\n")
+        print(f"wrote {gpath}")
     if idx is not None:
         roll["scans"][idx]["frames"] = len(rects)
         tmp = o["rj"] + ".tmp"

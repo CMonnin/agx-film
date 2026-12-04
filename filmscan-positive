@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Invert a raw 16-bit negative scan into a levelled positive.
 
-Usage: filmscan-positive SCAN.tif [--flip] [--tiff]
+Usage: filmscan-positive SCAN.tif [--flip] [--tiff] [--grade | --grade-only]
 
 Writes SCAN_proof.jpg (6000 px, Q90) next to it; with --tiff, also
 SCAN_positive.tif (16-bit, full size). The raw scan is the archive: the
@@ -17,6 +17,14 @@ into bare bed, and leaves the rebate grey. If the film base itself is clipped
 Tones are converted as density (log of the light through the film), as paper
 and negadoctor do; a linear inversion squeezes the highlights to white.
 Per-channel levels also neutralise the orange mask on colour negatives.
+
+--grade also prints an estimate of the paper grade the image needs, for a
+single B&W frame (not a full bed): the density range between its thinnest
+shadows and densest highlights (1st/99th percentile of the inner 80%, so the
+rebate is left out), matched to Ilford Multigrade's ISO ranges. --grade-only
+prints it without writing a proof. It is uncalibrated until DENSITY_SCALE
+(scanner density -> true density) and GRADE_OFFSET (your enlarger and paper)
+are set in ~/.config/filmscan/config or the environment.
 """
 import os
 import subprocess
@@ -33,6 +41,61 @@ DMAX_PCT = 0.5       # densest-highlight percentile
 CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
 OPAQUE = 256         # pixels below this are holder/tape/marker, not image
 PROOF_PX = 6000      # proof JPEG size, long side
+
+# Paper grade estimate. Ilford Multigrade ISO R ranges (log exposure range the
+# paper turns into white..black), grade 00 written as -1.
+GRADE_RANGE = [0.5, 0.7, 0.9, 1.1, 1.3, 1.6, 1.8]
+GRADE_NUM = [5, 4, 3, 2, 1, 0, -1]
+GRADE_INNER = 0.8    # use the inner 80% of the frame (leave out rebate/border)
+GRADE_PCT = 1        # shadow/highlight percentiles: 1st and 99th
+
+
+def config_value(name, default):
+    """A number from the environment, else from the filmscan config file."""
+    if name in os.environ:
+        return float(os.environ[name]), True
+    path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or
+                        os.path.expanduser("~/.config"), "filmscan", "config")
+    try:
+        for line in open(path):
+            k, _, v = line.split("#")[0].strip().partition("=")
+            if k == name and v:
+                return float(v.strip().strip("'\"")), True
+    except (OSError, ValueError):
+        pass
+    return default, False
+
+
+def grade_label(g):
+    if g < -1.25:
+        return "softer than grade 00 (split grade, or flash the paper)"
+    if g > 5.25:
+        return "harder than 5"
+    g = round(g * 2) / 2
+    whole = "00" if g <= -1 else str(int(np.floor(g)))
+    if g <= -1 or g == int(g):
+        return f"about grade {whole}"
+    return f"about grade {'00' if g < 0 else int(np.floor(g))}-{int(np.ceil(g))}"
+
+
+def grade_estimate(ch):
+    """(density range, grade label, calibrated?) for a single-band frame."""
+    h, w = ch.shape
+    mh, mw = int(h * (1 - GRADE_INNER) / 2), int(w * (1 - GRADE_INNER) / 2)
+    inner = ch[mh:h - mh, mw:w - mw]
+    px = inner[(inner < BED) & (inner >= OPAQUE)].astype(np.float64)
+    if px.size < inner.size * 0.5:
+        return None
+    thin, dense = np.percentile(px, [100 - GRADE_PCT, GRADE_PCT])
+    scale, cal1 = config_value("DENSITY_SCALE", 1.0)
+    offset, cal2 = config_value("GRADE_OFFSET", 0.0)
+    dd = np.log10(max(thin, 1) / max(dense, 1)) * scale
+    g = float(np.interp(dd, GRADE_RANGE, GRADE_NUM)) + offset
+    if dd > GRADE_RANGE[-1]:
+        g = -2 + offset
+    elif dd < GRADE_RANGE[0]:
+        g = 6 + offset
+    return dd, grade_label(g), cal1 or cal2
 
 
 def vips(*args):
@@ -67,6 +130,8 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flip = "--flip" in sys.argv
     want_tiff = "--tiff" in sys.argv
+    grade_only = "--grade-only" in sys.argv
+    want_grade = grade_only or "--grade" in sys.argv
     if len(args) != 1:
         sys.exit(__doc__)
     src = args[0]
@@ -79,6 +144,17 @@ def main():
         raw = os.path.join(tmp, "in.raw")
         vips("rawsave", src, raw)
         img = np.fromfile(raw, dtype=np.uint16).reshape(h, w, bands)
+
+        if want_grade:
+            est = grade_estimate(img[..., 0]) if bands == 1 else None
+            if est is None:
+                print("grade: no estimate (needs a single B&W frame)")
+            else:
+                dd, label, cal = est
+                print(f"grade: density range {dd:.2f} -> {label}"
+                      + ("" if cal else " (uncalibrated)"))
+            if grade_only:
+                return
 
         out = np.empty_like(img)
         for b in range(bands):

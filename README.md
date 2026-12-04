@@ -123,6 +123,14 @@ film_scans/
   page; it works out which, `--orient v|h` overrides), all the same way, with bed or sleeve showing
   between them; when it can't see the gaps between frames it cuts each strip evenly, which works if
   the frames are evenly spaced. Crops aren't deskewed.
+- Paper grade estimate: `filmscan-split` also prints an estimated paper grade for each B&W
+  frame and keeps them in `<id>_frames/grades.txt`; `filmscan-positive --grade-only FRAME.tif`
+  prints one for any frame. It's the frame's density range (thinnest shadows to densest
+  highlights, 1st/99th percentile of the inner 80%) matched to Ilford Multigrade's ranges
+  (00 = 1.8 ... 2 = 1.1 ... 5 = 0.5). A starting point for test strips, not a reading: it's
+  marked uncalibrated until `DENSITY_SCALE` (the scanner may not read density linearly; scan a
+  step tablet to measure it) or `GRADE_OFFSET` (your enlarger and paper; a condenser head prints
+  about half to one grade harder) is set in the config.
 - `holder/`: OpenSCAD model of a 3D-printable film holder for the V750's 8x10 film area (untested).
 
 ## Scanning tips
