@@ -6,6 +6,7 @@ Usage:
   agx-meta check DIR               report files whose record differs (exit 1)
   agx-meta reindex DIR             rebuild DIR/roll.json from the raw scans
   agx-meta show FILE               print a file's embedded record
+  agx-meta hash FILE               print the pixel hash of a TIFF
 
 Like a DICOM file, each raw scan, frame and proof carries the full record of
 everything above it (roll -> scan -> frame) as XMP: standard fields that photo
@@ -20,9 +21,12 @@ same precision in photoshop:DateCreated. Only proofs (access copies) also get
 an EXIF DateTimeOriginal, the start of the shot date as a full timestamp, so
 photo apps sort them by when they were shot; their record says it's approximate.
 
-Raw scans and frames are rewritten on a copy, swapped in only if tiffcmp finds
-the pixels unchanged. A raw scan is only touched if it matches sha256sums
-first; its checksum is renewed after. Changes are logged in scan.log.
+Each raw scan's pixel hash (sha256 of its shape and decoded pixels, not of the
+file) is taken as it comes off the scanner and kept in roll.json and in its
+record. Metadata edits and recompression don't change it; any change to the
+image does. Raw scans and frames are rewritten on a copy, swapped in only if
+the pixel hash is unchanged, and a raw scan is only touched if it still
+matches its recorded hash. Changes are logged in scan.log.
 """
 import hashlib
 import json
@@ -67,42 +71,25 @@ def embedded(path):
         return None
 
 
-def same_pixels(a, b):
-    """Same size, bands, sample format and pixels. tiffcmp alone exits 0 for a
-    16-bit and an 8-bit copy, so the shape is checked first."""
+def pixel_hash(path):
+    """sha256 of a line with the image's shape, then its decoded pixels. The
+    same as: { for k in width height bands format; do vipsheader -f $k FILE;
+    done | paste -sd' '; vips rawsave FILE /dev/stdout; } | sha256sum"""
+    env = {**os.environ, "VIPS_WARNING": "0"}
+    shape = []
     for f in ("width", "height", "bands", "format"):
-        hs = [subprocess.run(["vipsheader", "-f", f, p], capture_output=True, text=True).stdout
-              for p in (a, b)]
-        if hs[0] != hs[1] or not hs[0]:
-            return False
-    return subprocess.run(["tiffcmp", "-t", a, b], capture_output=True).returncode == 0
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 22), b""):
-            h.update(chunk)
+        r = subprocess.run(["vipsheader", "-f", f, path], capture_output=True, text=True, env=env)
+        if r.returncode:
+            die(f"can't read {path}")
+        shape.append(r.stdout.strip())
+    h = hashlib.sha256((" ".join(shape) + "\n").encode())
+    p = subprocess.Popen(["vips", "rawsave", path, "/dev/stdout"], stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, env=env)
+    for chunk in iter(lambda: p.stdout.read(1 << 22), b""):
+        h.update(chunk)
+    if p.wait():
+        die(f"can't read the pixels of {path}")
     return h.hexdigest()
-
-
-def read_sums(d):
-    sums = {}
-    p = os.path.join(d, "sha256sums")
-    if os.path.exists(p):
-        for line in open(p):
-            h, _, name = line.rstrip("\n").partition("  ")
-            if name:
-                sums[name] = h
-    return sums
-
-
-def write_sums(d, sums):
-    p = os.path.join(d, "sha256sums")
-    with open(p + ".tmp", "w") as f:
-        for name in sorted(sums):
-            f.write(f"{sums[name]}  {name}\n")
-    os.replace(p + ".tmp", p)
 
 
 def log(d, text):
@@ -152,7 +139,8 @@ def targets(d, roll):
         raw = os.path.join(d, sc["file"])
         stem = os.path.splitext(sc["file"])[0]
         out.append((raw, "master", {**base, "role": "master", "identifier": stem,
-                                    "derived_from": None}))
+                                    "derived_from": None,
+                                    **({"pixels": sc["pixels"]} if sc.get("pixels") else {})}))
         out.append((os.path.join(d, stem + "_proof.jpg"), "proof",
                     {**base, "role": "proof", "identifier": stem + "_proof",
                      "derived_from": sc["file"], "date_approximate": True}))
@@ -215,11 +203,12 @@ def write(path, kind, rec):
     if kind == "proof":
         exiftool("-overwrite_original", *args, path)
         return
+    want = rec.get("pixels") or pixel_hash(path)
     tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".meta.tmp")
     try:
         subprocess.run(["cp", "--preserve=mode", path, tmp], check=True)
         exiftool("-overwrite_original", *args, tmp)
-        if not same_pixels(path, tmp):
+        if pixel_hash(tmp) != want:
             die(f"pixels differ after writing metadata to {path}; left as it was")
         os.replace(tmp, path)
     finally:
@@ -249,25 +238,16 @@ def cmd_sync(d, note):
     if not todo:
         print(f"{os.path.basename(d)}: metadata up to date")
         return
-    sums = read_sums(d)
-    masters = [p for p, k, _ in todo if k == "master"]
-    for p in masters:
-        name = os.path.basename(p)
-        if name in sums and sha256(p) != sums[name]:
-            die(f"{name} doesn't match sha256sums; not touching it (run agx verify)")
+    masters = [(p, r) for p, k, r in todo if k == "master"]
+    for p, r in masters:
+        if r.get("pixels") and pixel_hash(p) != r["pixels"]:
+            die(f"{os.path.basename(p)} doesn't match its pixel hash; not touching it (run agx verify)")
     for path, kind, rec in todo:
         write(path, kind, rec)
-        if kind == "master":
-            # Renew its checksum straight away, so a later failure can't leave it stale.
-            # Re-read the file first: another agx may have added a scan meanwhile.
-            h = sha256(path)
-            sums = read_sums(d)
-            sums[os.path.basename(path)] = h
-            write_sums(d, sums)
         print(f"wrote metadata: {os.path.relpath(path, d)}")
     names = ", ".join(os.path.relpath(p, d) for p, _, _ in todo)
     log(d, f"metadata ({note or 'sync'}): wrote record to {len(todo)} file(s): {names}"
-        + ("; pixels verified unchanged, checksums renewed" if masters else ""))
+        + ("; pixels verified unchanged" if masters else ""))
 
 
 def cmd_check(d):
@@ -275,15 +255,16 @@ def cmd_check(d):
     name = os.path.basename(d)
     for path, _, _ in todo:
         print(f"{name}: metadata out of date: {os.path.relpath(path, d)}")
-    # sha256sum -c only checks what's listed: a raw scan missing from it, or
-    # missing altogether, would otherwise never be noticed.
-    sums, bad = read_sums(d), []
+    # Every raw scan in roll.json: there, and its pixels as scanned.
+    bad = []
     for sc in json.load(open(os.path.join(d, "roll.json")))["scans"]:
-        if not os.path.exists(os.path.join(d, sc["file"])):
+        f = os.path.join(d, sc["file"])
+        if not os.path.exists(f):
             bad.append(f"{name}: raw scan missing: {sc['file']}")
-        elif sc["file"] not in sums:
-            bad.append(f"{name}: raw scan has no checksum: {sc['file']} "
-                       f"(cd {d} && sha256sum {sc['file']} >> sha256sums)")
+        elif not sc.get("pixels"):
+            bad.append(f"{name}: raw scan has no pixel hash: {sc['file']}")
+        elif pixel_hash(f) != sc["pixels"]:
+            bad.append(f"{name}: PIXELS CHANGED: {sc['file']}")
     for line in bad:
         print(line)
     return 1 if todo or bad else 0
@@ -318,6 +299,8 @@ def cmd_reindex(d):
         sc = {k: r["scan"][k] for k in SCAN_KEYS}
         if "edge" in r["scan"]:
             sc.update({k: r["scan"][k] for k in FRAME_SCAN_KEYS if k in r["scan"]})
+        if r.get("pixels"):
+            sc["pixels"] = r["pixels"]
         fs = sorted(frames.get(sc["file"], []), key=lambda f: f["number"])
         if fs:
             sc["frames"] = len(fs)
@@ -339,10 +322,12 @@ def cmd_reindex(d):
 
 def main():
     a = sys.argv[1:]
-    if len(a) < 2 or a[0] not in ("sync", "check", "reindex", "show"):
+    if len(a) < 2 or a[0] not in ("sync", "check", "reindex", "show", "hash"):
         sys.exit(__doc__)
     cmd, target = a[0], a[1].rstrip("/")
-    if cmd == "show":
+    if cmd == "hash":
+        print(pixel_hash(target))
+    elif cmd == "show":
         rec = embedded(target)
         if rec is None:
             die(f"{target}: no agx record")

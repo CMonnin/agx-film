@@ -3,7 +3,7 @@
 *AgX: silver halide, the light-sensitive crystals in film and photographic paper.*
 
 Scan film on a flatbed scanner and keep an orderly archive of it: one folder per roll, the raw
-16-bit scan as the preservation master, checksums, and JPEG proofs.
+16-bit scan as the preservation master, a pixel hash that proves it unchanged, and JPEG proofs.
 
 It drives any [SANE](http://www.sane-project.org/) scanner with a transparency unit through
 `scanimage`. It was built on an Epson Perfection V750 (`epson2` backend), and its defaults suit
@@ -16,14 +16,14 @@ picking frames to print or edit.
 
 ## Install
 
-Needs bash, Python 3 with NumPy, SANE (`scanimage`), libvips, libtiff's tools (`tiffcmp`),
+Needs bash, Python 3 with NumPy, SANE (`scanimage`), libvips,
 exiftool and jq. Optional: feh (placement preview) and notify-send (desktop popups).
 
 ```sh
 # Arch
-sudo pacman -S sane python-numpy libvips libtiff perl-image-exiftool jq feh libnotify
+sudo pacman -S sane python-numpy libvips perl-image-exiftool jq feh libnotify
 # Debian / Ubuntu
-sudo apt install sane-utils python3-numpy libvips-tools libtiff-tools libimage-exiftool-perl jq feh libnotify-bin
+sudo apt install sane-utils python3-numpy libvips-tools libimage-exiftool-perl jq feh libnotify-bin
 
 git clone https://github.com/CMonnin/agx-film.git
 cd agx-film
@@ -68,17 +68,16 @@ agx roll --camera rb67 --format 645 --title candid-portraits --film kentmere400 
 3. Scans the whole bed at 2400 dpi (B&W; `--colour` for colour), about 13 min. With `--res proof`
    it scans at 600 dpi instead (about 2 min) as `<id>_checkNN.tif`: a contact sheet that catalogues
    a roll cheaply. A full scan later with `--id` joins the same roll; proof scans aren't split.
-4. Adds the scan to `roll.json`.
-5. Recompresses the raw with lossless deflate, keeping it only if `tiffcmp` finds the pixels
-   identical (about 40% smaller).
-6. Embeds the full record in the TIFF (see Metadata), again verified, and records its SHA-256 in
-   `sha256sums`.
+4. Takes the scan's pixel hash (see below) and adds the scan to `roll.json`.
+5. Recompresses the raw with lossless deflate, keeping it only if the pixel hash is unchanged
+   (about 40% smaller).
+6. Embeds the full record in the TIFF (see Metadata), again verified by the pixel hash.
 7. Writes a 6000 px JPEG proof, which gets the record too.
 
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
 
 If a scan fails or is interrupted, nothing is left of it, so a new roll's ID is offered again.
-`agx roll` exits non-zero if the raw is kept but its metadata, checksum or proof failed; the
+`agx roll` exits non-zero if the raw is kept but its metadata or proof failed; the
 message says what to run.
 
 ### One neg in high res: `--frame`
@@ -94,7 +93,7 @@ Put one neg on the bed: the preview finds it and shows the box it will scan (red
 confirm, or `r` to preview again after moving it, or give `--area L,T,W,H` in mm yourself. It
 scans just that box at `FRAME_DPI` (default 3200; the V750 resolves about 2300 dpi, so more
 mostly makes bigger files) to `<id>_e23_scan01.tif`, with a proof, full metadata (edge number,
-area, dpi) and a checksum, and prints an estimated paper grade for B&W. For a keeper, flatness
+area, dpi) and a pixel hash, and prints an estimated paper grade for B&W. For a keeper, flatness
 and focus height (a holder) matter more than dpi.
 
 `--ei` is the speed you shot at (EI), not the film's ISO. The box ISO comes from the film list and
@@ -124,24 +123,29 @@ film_scans/
     0006_scan01_proof.jpg    6000 px proof
     0006_scan01_split.jpg    where agx-split put the frame boxes
     0006_frames/0006-07.tif  frame 7 (+ 0006-07_proof.jpg); "0006-07" is the frame's ID
-    roll.json  sha256sums  scan.log
+    roll.json  scan.log
 ```
 
 - `roll.json`: the roll's index: schema, id, camera, title, shot, format, film, iso, ei, dev, lens,
-  colour, old_label, scans (file, preset, scanned, mount, frames, crops). `agx ls` shows `res`:
+  colour, old_label, scans (file, preset, scanned, mount, pixels, frames, crops). `agx ls` shows `res`:
   `proof` if a roll has only 600 dpi scans so far. `agx reindex [NNNN]`
   rebuilds it from the raw scans' embedded records.
 - `agx fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
   `--shot`, `--lens`, `--old-label`): corrects a roll's details everywhere at once: `roll.json`, the
   folder name, and every file's embedded record (raw scans and frames on a copy, swapped in only if
-  `tiffcmp` finds the pixels unchanged), then renews `sha256sums` and logs the change in `scan.log`.
-  Refuses to touch a raw scan that already fails its checksum.
+  the pixel hash is unchanged), and logs the change in `scan.log`. Refuses to touch a raw scan
+  that no longer matches its pixel hash.
 - `agx ls [-lhtSr] [--camera C] [DIR]`: table of all rolls, in DIR if given (another archive),
   otherwise the configured one. Flags work like `ls`: `-l` adds each roll's
   size and last scan, `-h` human-readable sizes, `-t` newest scan first, `-S` largest first, `-r`
-  reverses; combine them (`agx ls -lht`). `agx verify`: checks every raw against
-  `sha256sums` (and that none is missing or unlisted), and every file's embedded record against
-  `roll.json` (run it after any disk trouble).
+  reverses; combine them (`agx ls -lht`). `agx verify`: checks that every raw scan is there
+  and matches its pixel hash, and every file's embedded record against `roll.json` (run it after
+  any disk trouble).
+- Pixel hash: the SHA-256 of the image's shape and decoded pixels, not of the file, taken as the
+  scan comes off the scanner. Correcting metadata or recompressing doesn't change it; any change
+  to the image does, so it proves a raw scan is the one scanned however often its record is
+  corrected. `agx-meta hash FILE` prints it; by hand:
+  `{ for k in width height bands format; do vipsheader -f $k F; done | paste -sd' '; vips rawsave F /dev/stdout; } | sha256sum`.
 
 ## Metadata
 

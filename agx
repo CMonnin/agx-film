@@ -12,13 +12,13 @@
 #                                    -l adds size and last scan,
 #                                    -h human sizes, -t newest first, -S largest first,
 #                                    -r reverse
-#   agx verify                  check every roll's raw scans against sha256sums,
+#   agx verify                  check every roll's raw scans against their pixel hash,
 #                                    and every file's embedded metadata against roll.json
 #   agx fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
 #                [--dev D] [--shot DATE] [--lens L] [--old-label L]
 #                                    correct a roll's details: roll.json, folder name,
 #                                    and every file's embedded metadata (raw TIFFs:
-#                                    pixels verified unchanged, checksums renewed); logged
+#                                    pixels verified unchanged); logged
 #   agx reindex [NNNN]          rebuild roll.json from the files' embedded records
 #   agx films                   the film list: the standard list shipped with agx
 #                                    (the films file) plus your own (FILMS in the config)
@@ -56,9 +56,10 @@
 #   e.g. agx roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
 #
 # Scans are 16-bit (B&W: gray; --colour: RGB) of the whole bed: full 2400 dpi
-# (~0.9 GB raw B&W, ~13 min), proof 600 dpi (~2 min). Every raw scan is then
-# recompressed losslessly (deflate, verified bit-exact) and gets a
-# <name>_proof.jpg (6000 px) via agx-positive.
+# (~0.9 GB raw B&W, ~13 min), proof 600 dpi (~2 min). Each raw scan's pixel
+# hash is recorded as it comes off the scanner; it's then recompressed
+# losslessly (deflate, verified by that hash) and gets a <name>_proof.jpg
+# (6000 px) via agx-positive.
 # Config: ~/.config/agx/config (bash, optional; see config.example):
 #   AGX_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS, FRAME_DPI.
 # Env: AGX_DIR and AGX_SCANNER override the config.
@@ -100,8 +101,8 @@ PREVIEW_DPI=75
 ROLL_FORMATS="35 645 6x6 6x7 6x9"
 export VIPS_WARNING=0
 
-# A shell left in a moved/deleted folder (e.g. an old roll folder) breaks python and
-# sha256sum later on; start from $HOME instead.
+# A shell left in a moved/deleted folder (e.g. an old roll folder) breaks python
+# later on; start from $HOME instead.
 if [[ ! -d ${PWD:-} ]] || ! (cd . && /usr/bin/pwd) >/dev/null 2>&1; then
     echo "agx: current folder no longer exists; working from $HOME" >&2
     cd "$HOME"
@@ -152,21 +153,11 @@ add_film() {
     echo "added $name (ISO $iso) to the film list in $CONFIG_DIR/config"
 }
 
-# Same image: size, bands and sample format, then the pixels. tiffcmp alone
-# exits 0 for a 16-bit and an 8-bit copy, so check the shape first.
-same_pixels() {
-    local f
-    for f in width height bands format; do
-        [[ $(vipsheader -f $f "$1") == "$(vipsheader -f $f "$2")" ]] || return 1
-    done
-    tiffcmp -t "$1" "$2" >/dev/null 2>&1
-}
-
-# Rewrite a raw scan with lossless deflate; keep it only if the pixels match.
+# Rewrite a raw scan with lossless deflate; keep it only if its pixel hash ($2) matches.
 compress_raw() {
     local f=$1 tmp="${1%.tif}.deflate.tmp.tif"
     vips tiffsave "$f" "$tmp" --compression deflate 2>/dev/null || { rm -f "$tmp"; return 1; }
-    if same_pixels "$f" "$tmp"; then
+    if [[ $(agx-meta hash "$tmp") == "$2" ]]; then
         mv "$tmp" "$f"
     else
         rm -f "$tmp"
@@ -319,30 +310,23 @@ case $cmd in
         [[ ${#what[@]} -gt 0 ]] || die "fix: nothing to change (try --help)"
         newj=$(jq "${args[@]}" "$filt" "$rj") || die "fix: could not update roll.json"
 
-        # Check the raws are intact before touching them.
-        (cd "$dir" && sha256sum --quiet -c sha256sums) || die "fix: checksums fail for $id; not touching it"
         echo "$newj" > "$rj.tmp" && mv "$rj.tmp" "$rj" && chmod 644 "$rj"
         new="$OUT_ROOT/$(jq -r '"\(.id)_\(.camera)_\(.title)"' "$rj")"
         if [[ $new != "$dir" ]]; then
             [[ -e $new ]] && die "fix: $new already exists"
             mv -n "$dir" "$new"; dir=$new
         fi
-        # Every file's embedded record: raws on a copy, pixels verified, checksums renewed.
+        # Every file's embedded record: raws on a copy, pixels verified (a raw that
+        # no longer matches its pixel hash isn't touched).
         agx-meta sync "$dir" --log "fix: ${what[*]}"
         echo "fixed $(basename "$dir"): ${what[*]}"
         exit 0 ;;
     verify)
         bad=0 n=0
         while read -r d; do
-            [[ -f $d/sha256sums ]] || { echo "$(basename "$d"): no sha256sums"; bad=1; continue; }
-            if (cd "$d" && sha256sum --quiet -c sha256sums); then
-                n=$((n + 1))
-            else
-                echo "$(basename "$d"): FAILED"; bad=1
-            fi
-            agx-meta check "$d" || bad=1
+            if agx-meta check "$d"; then n=$((n + 1)); else bad=1; fi
         done < <(roll_dirs)
-        echo "$n roll(s) verified (checksums)"
+        echo "$n roll(s) verified"
         exit $bad ;;
 esac
 
@@ -544,6 +528,7 @@ if ! scanimage "${args[@]}"; then
 fi
 trap - INT TERM
 echo "done: $out"
+pixels=$(agx-meta hash "$out") || die "can't read the scan $out (kept)"
 took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 
 # Record the scan in roll.json (the roll's index); its embedded metadata follows below.
@@ -558,8 +543,8 @@ if [[ -n $roll_json ]]; then
           colour:($col == 1), old_label:($old|opt), scans:[]}' > "$roll_json"
     tmpj=$(mktemp)
     jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" --arg m "$mount" \
-        --arg edge "$frame" --arg area "$area" --argjson dpi "$dpi" \
-        '.scans += [{file:$file, preset:$p, scanned:$when, mount:$m}
+        --arg edge "$frame" --arg area "$area" --argjson dpi "$dpi" --arg px "$pixels" \
+        '.scans += [{file:$file, preset:$p, scanned:$when, mount:$m, pixels:$px}
                     + (if $edge == "" then {} else
                        {edge:$edge, dpi:$dpi, area:($area | split(" ") | map(tonumber))} end)]' \
         "$roll_json" > "$tmpj"
@@ -568,13 +553,13 @@ if [[ -n $roll_json ]]; then
 fi
 
 echo "compressing raw (lossless) ..."
-compress_raw "$out" || notify -u critical "Compression failed" "$(basename "$out") kept uncompressed"
+compress_raw "$out" "$pixels" || notify -u critical "Compression failed" "$(basename "$out") kept uncompressed"
 
-# Embedded metadata (pixels verified unchanged) and the master's checksum.
-# Without them the raw has no checksum: the scan is kept, but agx exits 1.
+# Embedded metadata (pixels verified unchanged). If it fails the scan is kept
+# and recorded, but agx exits 1.
 status=0
 if ! agx-meta sync "$dir" --log "scan $(basename "$out")"; then
-    echo "agx: metadata/checksum failed for $(basename "$out"); run: agx-meta sync $dir" >&2
+    echo "agx: metadata failed for $(basename "$out"); run: agx-meta sync $dir" >&2
     notify -u critical "Metadata failed" "$(basename "$out"): run agx-meta sync"
     status=1
 fi
