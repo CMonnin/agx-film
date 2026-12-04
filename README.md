@@ -130,7 +130,8 @@ film_scans/
   folder name, and every file's embedded record (raw scans and frames on a copy, swapped in only if
   `tiffcmp` finds the pixels unchanged), then renews `sha256sums` and logs the change in `scan.log`.
   Refuses to touch a raw scan that already fails its checksum.
-- `agx ls [-lhtSr] [--camera C]`: table of all rolls. Flags work like `ls`: `-l` adds each roll's
+- `agx ls [-lhtSr] [--camera C] [DIR]`: table of all rolls, in DIR if given (another archive),
+  otherwise the configured one. Flags work like `ls`: `-l` adds each roll's
   size and last scan, `-h` human-readable sizes, `-t` newest scan first, `-S` largest first, `-r`
   reverses; combine them (`agx ls -lht`). `agx verify`: checks every raw against
   `sha256sums`, and every file's embedded record against `roll.json` (run it after any disk trouble).

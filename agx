@@ -7,8 +7,9 @@
 # Usage:
 #   agx roll --format F --title T --film S --ei N --mount M [--camera C] [options]
 #                                    scan a roll of film (see below)
-#   agx ls [-lhtSr] [--camera C]
-#                                    table of all rolls; -l adds size and last scan,
+#   agx ls [-lhtSr] [--camera C] [DIR]
+#                                    table of all rolls (in DIR, default the archive);
+#                                    -l adds size and last scan,
 #                                    -h human sizes, -t newest first, -S largest first,
 #                                    -r reverse
 #   agx verify                  check every roll's raw scans against sha256sums,
@@ -205,7 +206,8 @@ case $cmd in
                             *) die "ls: unknown flag -${1:i:1} (use -l -h -t -S -r, --camera C)" ;;
                         esac
                     done; shift ;;
-                *) die "ls: unknown argument '$1'" ;;
+                *)  [[ -d $1 ]] || die "ls: no such folder '$1'"
+                    OUT_ROOT=${1%/}; shift ;;
             esac
         done
         mapfile -t dirs < <(roll_dirs)
