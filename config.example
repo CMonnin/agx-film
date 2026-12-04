@@ -1,12 +1,12 @@
-# filmscan config: copy to ~/.config/filmscan/config and edit.
+# agx config: copy to ~/.config/agx/config and edit.
 # It is sourced by bash, so use bash syntax. Every setting is optional.
 
-# Where rolls are stored (default: ~/film_scans). The FILMSCAN_DIR environment
+# Where rolls are stored (default: ~/film_scans). The AGX_DIR environment
 # variable overrides this.
-#FILMSCAN_DIR=/mnt/storage/film_scans
+#AGX_DIR=/mnt/storage/film_scans
 
 # scanimage device, as listed by 'scanimage -L' (default: the first one found).
-# The FILMSCAN_SCANNER environment variable overrides this.
+# The AGX_SCANNER environment variable overrides this.
 #SCANNER="epson2:libusb:001:004"
 
 # Options that make the scanner read film through its transparency unit, as
@@ -16,20 +16,20 @@
 #SCAN_OPTS=(--source TPU8x10 --film-type "Positive Film")
 #SCAN_OPTS=(--source "Transparency Adapter")
 
-# Default lens per camera, used when 'filmscan roll' gets no --lens.
+# Default lens per camera, used when 'agx roll' gets no --lens.
 #LENS=([rb67]=65mm [om-2]=50mm)
 
 # Film list: stock -> box ISO. --film only takes films listed here;
-# 'filmscan roll --new-film name=iso' appends one to this file.
+# 'agx roll --new-film name=iso' appends one to this file.
 #FILMS=([hp5]=400 [kentmere400]=400 [kodak-400tx]=400)
 
-# dpi for single-neg frame scans (filmscan roll --frame).
+# dpi for single-neg frame scans (agx roll --frame).
 #FRAME_DPI=3200
 
 # Default --camera for --format 35.
 #CAMERA_35=om-2
 
-# Paper grade estimate (filmscan-positive --grade, filmscan-split). Multiply the
+# Paper grade estimate (agx-positive --grade, agx-split). Multiply the
 # measured density range by DENSITY_SCALE (calibrate by scanning a step tablet
 # of known densities), then add GRADE_OFFSET grades (calibrate against frames
 # you've printed: positive if they needed harder paper than estimated).

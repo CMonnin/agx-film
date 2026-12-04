@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Split a contact scan (film strips on the glass) into one TIFF per frame.
 
-Usage: filmscan-split SCAN.tif [--format F] [--orient auto|v|h] [--margin MM]
+Usage: agx-split SCAN.tif [--format F] [--orient auto|v|h] [--margin MM]
                                [--dry-run] [--no-positive] [--flip]
 
   --format F     645, 6x6, 6x7, 6x9 or 35. Default: the format in roll.json
-                 next to the scan (written by 'filmscan roll').
+                 next to the scan (written by 'agx roll').
   --orient O     strips run v (top to bottom) or h (left to right); default auto
   --margin MM    border kept around each frame (default 2)
   --dry-run      only write the overlay, no crops
   --no-positive  skip the per-frame proofs
-  --flip         passed to filmscan-positive (film scanned base side up)
+  --flip         passed to agx-positive (film scanned base side up)
 
 Give it the raw negative scan (e.g. 0006_scan01.tif). Strips run either top to
 bottom or left to right (as in a 35mm sleeve page), all the same way, with some
@@ -21,7 +21,7 @@ a _proof.jpg levelled for that frame. Frames are numbered strip by strip in
 reading order: vertical strips left to right with frames top to bottom; horizontal
 strips top to bottom with frames left to right. Lay strips in roll order.
 
-In a roll folder (roll.json from 'filmscan roll'), frames go to <id>_frames/<id>-NN.tif
+In a roll folder (roll.json from 'agx roll'), frames go to <id>_frames/<id>-NN.tif
 and numbering continues across beds: scan02's frames follow scan01's, so split
 the beds in order. Elsewhere: SCAN_frames/SCAN_fNN.tif.
 
@@ -96,7 +96,7 @@ def parse_args(argv):
         elif a == "--orient":
             o["orient"] = next(it, None)
             if o["orient"] not in ("auto", "v", "h"):
-                sys.exit("filmscan-split: --orient is auto, v or h")
+                sys.exit("agx-split: --orient is auto, v or h")
         elif a == "--margin":
             o["margin"] = float(next(it, "x"))
         elif a == "--dry-run":
@@ -108,7 +108,7 @@ def parse_args(argv):
         elif a in ("-h", "--help"):
             sys.exit(__doc__)
         elif a.startswith("--"):
-            sys.exit(f"filmscan-split: unknown option {a}")
+            sys.exit(f"agx-split: unknown option {a}")
         else:
             pos.append(a)
     if len(pos) != 1:
@@ -122,7 +122,7 @@ def parse_args(argv):
             o["format"] = o["roll"].get("format")
             print(f"format {o['format']} (from roll.json)")
     if o["format"] not in FORMATS:
-        sys.exit(f"filmscan-split: --format must be one of {', '.join(FORMATS)}")
+        sys.exit(f"agx-split: --format must be one of {', '.join(FORMATS)}")
     return pos[0], o
 
 
@@ -240,11 +240,11 @@ def find_frames(g, mask, dense, ppmm, across, along, film_mm):
 def main():
     src, o = parse_args(sys.argv[1:])
     if src.endswith("_positive.tif"):
-        sys.exit("filmscan-split: give the raw scan, not the _positive one")
+        sys.exit("agx-split: give the raw scan, not the _positive one")
     me = next((sc for sc in (o["roll"] or {}).get("scans", [])
                if sc["file"] == os.path.basename(src)), None)
     if me and not me.get("preset", "").startswith("contact-full"):
-        sys.exit(f"filmscan-split: {me['file']} is a {me['preset']} scan; only full bed scans are split")
+        sys.exit(f"agx-split: {me['file']} is a {me['preset']} scan; only full bed scans are split")
     across, along = FORMATS[o["format"]]
     W, H, bands = (int(header(src, f)) for f in ("width", "height", "bands"))
     ppmm_full = float(header(src, "xres"))
@@ -280,7 +280,7 @@ def main():
     orient = max(tries, key=lambda k: tries[k][0])
     score, nstrips, frames, firsts = tries[orient]
     if not frames:
-        sys.exit("filmscan-split: no film strips found")
+        sys.exit("agx-split: no film strips found")
     if orient == "h":  # back to image coordinates
         frames = [(t, l, b, rr, note) for l, t, rr, b, note in frames]
     if len(tries) > 1:
@@ -309,7 +309,7 @@ def main():
             if not sc.get("preset", "").startswith("contact-full"):
                 continue  # low-res check scans have no frames
             if "frames" not in sc:
-                sys.exit(f"filmscan-split: split {sc['file']} first; "
+                sys.exit(f"agx-split: split {sc['file']} first; "
                          "frame numbers continue across beds")
             start += sc["frames"]
         outdir = os.path.join(os.path.dirname(src), f"{rid}_frames")
@@ -356,10 +356,10 @@ def main():
         vips("crop", src, f"{out}[compression=deflate]", L, T, rw, rh)
         print(f"wrote {out}")
         if o["positive"]:
-            cmd = ["filmscan-positive", out, "--grade"] + (["--flip"] if o["flip"] else [])
+            cmd = ["agx-positive", out, "--grade"] + (["--flip"] if o["flip"] else [])
             r = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
             if r.returncode:
-                print(f"filmscan-split: proof failed for {out}", file=sys.stderr)
+                print(f"agx-split: proof failed for {out}", file=sys.stderr)
             for line in r.stdout.splitlines():
                 if line.startswith("grade: density range"):
                     grades[fname(n)] = line.removeprefix("grade: ")
@@ -375,7 +375,7 @@ def main():
                     old[k] = v
         old.update(grades)
         with open(gpath, "w") as f:
-            f.write("# estimated paper grade per frame (filmscan-positive --grade)\n")
+            f.write("# estimated paper grade per frame (agx-positive --grade)\n")
             for k in sorted(old):
                 f.write(f"{k}  {old[k]}\n")
         print(f"wrote {gpath}")
@@ -391,9 +391,9 @@ def main():
         os.replace(tmp, o["rj"])
         # Each frame and frame proof gets the full record (roll, scan, frame, crop).
         sys.stdout.flush()
-        if subprocess.run(["filmscan-meta", "sync", os.path.dirname(o["rj"]),
+        if subprocess.run(["agx-meta", "sync", os.path.dirname(o["rj"]),
                            "--log", f"split {scan}"]).returncode:
-            print("filmscan-split: writing frame metadata failed; run filmscan-meta sync",
+            print("agx-split: writing frame metadata failed; run agx-meta sync",
                   file=sys.stderr)
 
 

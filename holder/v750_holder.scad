@@ -3,7 +3,7 @@
 // Two parts: a base (sits on the glass, film rests on its top surface)
 // and a lid (pegs register it, it clamps the film edges flat).
 // Strip windows are continuous, so the 120 holder takes 645 / 6x6 / 6x7 / 6x9
-// alike. Crop to the frame in filmscan.
+// alike. Crop to the frame in agx.
 //
 // Film height above the glass = base thickness = `film_height`.
 // To find focus: print a base at a few heights (e.g. 1.5, 2.5, 3.5, 4.5) and

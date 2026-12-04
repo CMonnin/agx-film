@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
-# filmscan — scan film on a SANE flatbed with a transparency unit, and keep an archive.
+# agx — scan film on a SANE flatbed with a transparency unit, and keep an archive.
 #
 # Frames are scanned raw (Positive Film, no inversion) as 16-bit TIFF;
 # invert afterwards in darktable (negadoctor) or RawTherapee (Film Negative).
 #
 # Usage:
-#   filmscan roll --format F --title T --film S --ei N --mount M [--camera C] [options]
+#   agx roll --format F --title T --film S --ei N --mount M [--camera C] [options]
 #                                    scan a roll of film (see below)
-#   filmscan ls [--camera C]         table of all rolls
-#   filmscan verify                  check every roll's raw scans against sha256sums,
+#   agx ls [--camera C]         table of all rolls
+#   agx verify                  check every roll's raw scans against sha256sums,
 #                                    and every file's embedded metadata against roll.json
-#   filmscan fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
+#   agx fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
 #                [--dev D] [--shot DATE] [--lens L] [--old-label L]
 #                                    correct a roll's details: roll.json, folder name,
 #                                    and every file's embedded metadata (raw TIFFs:
 #                                    pixels verified unchanged, checksums renewed); logged
-#   filmscan reindex [NNNN]          rebuild roll.json from the files' embedded records
-#   filmscan films                   the film list (stock and box ISO)
-#   filmscan preview [FILE]          75 dpi look at the bed -> preview.png (not archived)
+#   agx reindex [NNNN]          rebuild roll.json from the files' embedded records
+#   agx films                   the film list (stock and box ISO)
+#   agx preview [FILE]          75 dpi look at the bed -> preview.png (not archived)
 #
 # roll options:
 #   --camera C      e.g. rb67, hasselblad, om-2 (default: CAMERA_35 for --format 35)
 #   --format F      35, 645, 6x6, 6x7 or 6x9
 #   --title T       what the roll is of, e.g. harbour-walk
-#   --film S        a film from the list (FILMS in the config; 'filmscan films')
+#   --film S        a film from the list (FILMS in the config; 'agx films')
 #   --new-film S=N  add a film to the list with its box ISO, e.g. delta3200=3200
 #   --ei N          speed it was shot at (always, even at box speed); "unknown" if not known.
 #                   The box ISO comes from the film list; the push is worked out.
@@ -46,36 +46,39 @@
 #   --colour        colour instead of B&W
 #   --no-preview    skip the placement check
 #   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. Every file carries the
-#   full record as XMP (filmscan-meta); roll.json is the roll's index, rebuildable
-#   from the files with 'filmscan reindex'.
-#   e.g. filmscan roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
+#   full record as XMP (agx-meta); roll.json is the roll's index, rebuildable
+#   from the files with 'agx reindex'.
+#   e.g. agx roll --camera rb67 --format 645 --title portraits --film kentmere400 --ei 1600 --dev id11 --shot 2026-11 --mount glass
 #
 # Scans are 16-bit (B&W: gray; --colour: RGB) of the whole bed: full 2400 dpi
 # (~0.9 GB raw B&W, ~13 min), proof 600 dpi (~2 min). Every raw scan is then
 # recompressed losslessly (deflate, verified bit-exact) and gets a
-# <name>_proof.jpg (6000 px) via filmscan-positive.
-# Config: ~/.config/filmscan/config (bash, optional; see config.example):
-#   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS, FRAME_DPI.
-# Env: FILMSCAN_DIR and FILMSCAN_SCANNER override the config.
+# <name>_proof.jpg (6000 px) via agx-positive.
+# Config: ~/.config/agx/config (bash, optional; see config.example):
+#   AGX_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS, FRAME_DPI.
+# Env: AGX_DIR and AGX_SCANNER override the config.
 
 set -euo pipefail
 
-CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan
+CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/agx
+# agx was called filmscan: still read its old config folder if there's no new one.
+_old=${XDG_CONFIG_HOME:-$HOME/.config}/filmscan
+[[ ! -e $CONFIG_DIR/config && -f $_old/config ]] && CONFIG_DIR=$_old
 
 # Defaults, overridable in the config file.
-FILMSCAN_DIR_DEFAULT=$HOME/film_scans
+AGX_DIR_DEFAULT=$HOME/film_scans
 SCANNER=""                                         # scanimage device; "" = first found
 SCAN_OPTS=(--source TPU8x10 --film-type "Positive Film")  # epson2 film options
 declare -A LENS=()                                 # default lens per camera
 CAMERA_35=""                                       # default --camera for --format 35
 declare -A FILMS=()                                # film list: stock -> box ISO
 FRAME_DPI=3200                                     # dpi of single-neg frame scans
-_env_dir=${FILMSCAN_DIR:-}
-FILMSCAN_DIR=""
+_env_dir=${AGX_DIR:-${FILMSCAN_DIR:-}}
+AGX_DIR="" FILMSCAN_DIR=""
 # shellcheck source=/dev/null
 [[ -f $CONFIG_DIR/config ]] && source "$CONFIG_DIR/config"
-OUT_ROOT=${_env_dir:-${FILMSCAN_DIR:-$FILMSCAN_DIR_DEFAULT}}
-SCANNER=${FILMSCAN_SCANNER:-$SCANNER}
+OUT_ROOT=${_env_dir:-${AGX_DIR:-${FILMSCAN_DIR:-$AGX_DIR_DEFAULT}}}
+SCANNER=${AGX_SCANNER:-${FILMSCAN_SCANNER:-$SCANNER}}
 
 PREVIEW_DPI=75
 ROLL_FORMATS="35 645 6x6 6x7 6x9"
@@ -84,13 +87,13 @@ export VIPS_WARNING=0
 # A shell left in a moved/deleted folder (e.g. an old roll folder) breaks python and
 # sha256sum later on; start from $HOME instead.
 if [[ ! -d ${PWD:-} ]] || ! (cd . && /usr/bin/pwd) >/dev/null 2>&1; then
-    echo "filmscan: current folder no longer exists; working from $HOME" >&2
+    echo "agx: current folder no longer exists; working from $HOME" >&2
     cd "$HOME"
 fi
 
-die() { echo "filmscan: $*" >&2; exit 1; }
+die() { echo "agx: $*" >&2; exit 1; }
 # Desktop popup via notify-send; silently skipped if unavailable.
-notify() { command -v notify-send >/dev/null && notify-send -a filmscan "$@" 2>/dev/null || true; }
+notify() { command -v notify-send >/dev/null && notify-send -a agx "$@" 2>/dev/null || true; }
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
 
 find_device() {
@@ -119,7 +122,7 @@ shot_date() {
 
 # A film from the list; dies with a hint otherwise.
 check_film() {
-    [[ -n ${FILMS[$1]:-} ]] || die "film '$1' isn't in the film list ('filmscan films'); add it with --new-film $1=ISO"
+    [[ -n ${FILMS[$1]:-} ]] || die "film '$1' isn't in the film list ('agx films'); add it with --new-film $1=ISO"
 }
 
 # --new-film NAME=ISO: add to the list in the config file.
@@ -141,7 +144,7 @@ compress_raw() {
         mv "$tmp" "$f"
     else
         rm -f "$tmp"
-        echo "filmscan: compressed copy of $(basename "$f") differs; kept uncompressed" >&2
+        echo "agx: compressed copy of $(basename "$f") differs; kept uncompressed" >&2
         return 1
     fi
 }
@@ -192,7 +195,7 @@ case $cmd in
           done; } | column -t -s $'\t'
         exit 0 ;;
     films)
-        [[ ${#FILMS[@]} -gt 0 ]] || { echo "(no films; add with filmscan roll --new-film name=iso)"; exit 0; }
+        [[ ${#FILMS[@]} -gt 0 ]] || { echo "(no films; add with agx roll --new-film name=iso)"; exit 0; }
         for f in "${!FILMS[@]}"; do echo -e "$f\tISO ${FILMS[$f]}"; done | sort | column -t -s $'\t'
         exit 0 ;;
     reindex)
@@ -202,11 +205,11 @@ case $cmd in
         else
             mapfile -t ds < <(roll_dirs)
         fi
-        for d in "${ds[@]}"; do filmscan-meta reindex "${d%/}"; done
+        for d in "${ds[@]}"; do agx-meta reindex "${d%/}"; done
         exit 0 ;;
     fix)
         id=${1:-}; shift || true
-        [[ $id =~ ^[0-9]{4}$ ]] || die "fix: give the roll ID, e.g. filmscan fix 0007 --film hp5"
+        [[ $id =~ ^[0-9]{4}$ ]] || die "fix: give the roll ID, e.g. agx fix 0007 --film hp5"
         mapfile -t found < <(ls -d "$OUT_ROOT/${id}_"*/ 2>/dev/null)
         [[ ${#found[@]} -eq 1 ]] || die "fix: expected one folder for $id, found ${#found[@]}"
         dir=${found[0]%/} rj=${found[0]%/}/roll.json
@@ -249,7 +252,7 @@ case $cmd in
             mv -n "$dir" "$new"; dir=$new
         fi
         # Every file's embedded record: raws on a copy, pixels verified, checksums renewed.
-        filmscan-meta sync "$dir" --log "fix: ${what[*]}"
+        agx-meta sync "$dir" --log "fix: ${what[*]}"
         echo "fixed $(basename "$dir"): ${what[*]}"
         exit 0 ;;
     verify)
@@ -261,7 +264,7 @@ case $cmd in
             else
                 echo "$(basename "$d"): FAILED"; bad=1
             fi
-            filmscan-meta check "$d" || bad=1
+            agx-meta check "$d" || bad=1
         done < <(roll_dirs)
         echo "$n roll(s) verified (checksums)"
         exit $bad ;;
@@ -302,7 +305,7 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         [[ -n $mount ]] || die "roll: --mount is required"
         [[ $res == full ]] || die "roll: --res doesn't apply to --frame (frame scans are ${FRAME_DPI} dpi)"
         for v in camera format title film ei mdev shot lens old_label new_film; do
-            [[ -z ${!v} ]] || die "roll: with --frame the roll's details come from its roll.json (correct them with 'filmscan fix')"
+            [[ -z ${!v} ]] || die "roll: with --frame the roll's details come from its roll.json (correct them with 'agx fix')"
         done
         [[ $id =~ ^[0-9]{4}$ ]] || die "roll: --id is 4 digits, e.g. 0007"
         mapfile -t found < <(ls -d "$OUT_ROOT/${id}_"*/ 2>/dev/null)
@@ -378,13 +381,13 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             if [[ -n $frame ]]; then
                 fa=$area
                 if [[ -z $fa ]]; then
-                    fa=$(filmscan-area "$pv" "$PREVIEW_DPI" "$pvbox") || fa=""
+                    fa=$(agx-area "$pv" "$PREVIEW_DPI" "$pvbox") || fa=""
                     show=$pvbox
                 fi
             fi
             viewer_pid=""
             if [[ -n ${DISPLAY:-} ]] && command -v feh >/dev/null; then
-                feh -F --scale-down --image-bg black --title "filmscan preview" "$show" & viewer_pid=$!
+                feh -F --scale-down --image-bg black --title "agx preview" "$show" & viewer_pid=$!
             else
                 echo "preview saved to $show"
             fi
@@ -483,16 +486,16 @@ compress_raw "$out" || notify -u critical "Compression failed" "$(basename "$out
 
 # Embedded metadata (pixels verified unchanged) and the master's checksum.
 if [[ -n $roll_json ]]; then
-    filmscan-meta sync "$dir" --log "scan $(basename "$out")" \
-        || notify -u critical "Metadata failed" "$(basename "$out"): run filmscan-meta sync"
+    agx-meta sync "$dir" --log "scan $(basename "$out")" \
+        || notify -u critical "Metadata failed" "$(basename "$out"): run agx-meta sync"
 fi
 
-if ! filmscan-positive "$out"; then
-    echo "filmscan: proof failed (raw scan kept)" >&2
+if ! agx-positive "$out"; then
+    echo "agx: proof failed (raw scan kept)" >&2
     notify -u critical "Proof failed" "$(basename "$out") (raw scan kept)"
     exit 0
 fi
-[[ -n $roll_json ]] && { filmscan-meta sync "$dir" --log "proof" || true; }
+[[ -n $roll_json ]] && { agx-meta sync "$dir" --log "proof" || true; }
 # A single neg: estimate its paper grade (B&W).
-[[ -n ${frame:-} && $mode == Gray ]] && { filmscan-positive --grade-only "$out" || true; }
+[[ -n ${frame:-} && $mode == Gray ]] && { agx-positive --grade-only "$out" || true; }
 notify "Scan done ($took)" "$label/$(basename "$out")"

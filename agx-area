@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find a single negative on a bed preview and draw the box to scan.
 
-Usage: filmscan-area PREVIEW.png DPI OUT.png [MARGIN_MM]
+Usage: agx-area PREVIEW.png DPI OUT.png [MARGIN_MM]
 
 Prints the area to scan as "L T W H" in mm (the neg's extent plus MARGIN_MM,
 default 5, clipped to the bed), and writes OUT.png: the preview with that box
@@ -47,7 +47,7 @@ def main():
     rows = np.where(film.mean(axis=1) > LINE_FRAC)[0]
     cols = np.where(film.mean(axis=0) > LINE_FRAC)[0]
     if rows.size == 0 or cols.size == 0:
-        sys.exit("filmscan-area: no negative found on the bed")
+        sys.exit("agx-area: no negative found on the bed")
     mm = 25.4 / dpi
     l, r = cols[0] * mm - margin, (cols[-1] + 1) * mm + margin
     t, b = rows[0] * mm - margin, (rows[-1] + 1) * mm + margin

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Invert a raw 16-bit negative scan into a levelled positive.
 
-Usage: filmscan-positive SCAN.tif [--flip] [--tiff] [--grade | --grade-only]
+Usage: agx-positive SCAN.tif [--flip] [--tiff] [--grade | --grade-only]
 
 Writes SCAN_proof.jpg (6000 px, Q90) next to it; with --tiff, also
 SCAN_positive.tif (16-bit, full size). The raw scan is the archive: the
@@ -24,7 +24,7 @@ shadows and densest highlights (1st/99th percentile of the inner 80%, so the
 rebate is left out), matched to Ilford Multigrade's ISO ranges. --grade-only
 prints it without writing a proof. It is uncalibrated until DENSITY_SCALE
 (scanner density -> true density) and GRADE_OFFSET (your enlarger and paper)
-are set in ~/.config/filmscan/config or the environment.
+are set in ~/.config/agx/config or the environment.
 """
 import os
 import subprocess
@@ -51,11 +51,13 @@ GRADE_PCT = 1        # shadow/highlight percentiles: 1st and 99th
 
 
 def config_value(name, default):
-    """A number from the environment, else from the filmscan config file."""
+    """A number from the environment, else from the agx config file."""
     if name in os.environ:
         return float(os.environ[name]), True
-    path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or
-                        os.path.expanduser("~/.config"), "filmscan", "config")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    path = os.path.join(base, "agx", "config")
+    if not os.path.exists(path):  # agx was called filmscan
+        path = os.path.join(base, "filmscan", "config")
     try:
         for line in open(path):
             k, _, v = line.split("#")[0].strip().partition("=")
@@ -137,7 +139,7 @@ def main():
     src = args[0]
     w, h, bands = (int(header(src, f)) for f in ("width", "height", "bands"))
     if "USHORT" not in header(src, "format").upper():
-        sys.exit("filmscan-positive: expected a 16-bit scan")
+        sys.exit("agx-positive: expected a 16-bit scan")
 
     stem = os.path.splitext(src)[0]
     with tempfile.TemporaryDirectory() as tmp:
@@ -161,7 +163,7 @@ def main():
             ch = img[..., b]
             film = ch[(ch < BED) & (ch >= OPAQUE)]
             if film.size < ch.size * 0.01:
-                sys.exit(f"filmscan-positive: band {b}: almost no film found")
+                sys.exit(f"agx-positive: band {b}: almost no film found")
             base = film_base(film)
             if base >= CLIPPED:
                 base = 65535

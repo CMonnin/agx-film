@@ -1,4 +1,6 @@
-# filmscan
+# agx
+
+*AgX: silver halide, the light-sensitive crystals in film and photographic paper.*
 
 Scan film on a flatbed scanner and keep an orderly archive of it: one folder per roll, the raw
 16-bit scan as the preservation master, checksums, and JPEG proofs.
@@ -23,33 +25,33 @@ sudo pacman -S sane python-numpy libvips libtiff perl-image-exiftool jq feh libn
 # Debian / Ubuntu
 sudo apt install sane-utils python3-numpy libvips-tools libtiff-tools libimage-exiftool-perl jq feh libnotify-bin
 
-git clone https://github.com/CMonnin/filmscan.git
-cd filmscan
-ln -s "$PWD/filmscan" "$PWD/filmscan-positive" "$PWD/filmscan-split" "$PWD/filmscan-meta" "$PWD/filmscan-area" ~/.local/bin/
+git clone https://github.com/CMonnin/agx-film.git
+cd agx-film
+ln -s "$PWD/agx" "$PWD/agx-positive" "$PWD/agx-split" "$PWD/agx-meta" "$PWD/agx-area" ~/.local/bin/
 ```
 
-The scripts call each other by name, so they need to be on your `PATH`. `filmscan-meta` finds
-`filmscan.exiftool` (the XMP namespace) next to its real path, so link it rather than copy it.
+The scripts call each other by name, so they need to be on your `PATH`. `agx-meta` finds
+`agx.exiftool` (the XMP namespace) next to its real path, so link it rather than copy it.
 
 ## Configuration
 
-Optional: copy `config.example` to `~/.config/filmscan/config` and edit it. It sets:
+Optional: copy `config.example` to `~/.config/agx/config` and edit it. It sets:
 
-- `FILMSCAN_DIR`: where rolls are stored (default `~/film_scans`).
+- `AGX_DIR`: where rolls are stored (default `~/film_scans`).
 - `SCANNER`: the `scanimage` device (default: the first one `scanimage -L` lists).
 - `SCAN_OPTS`: the options that select the film/transparency unit. The default,
   `--source TPU8x10 --film-type "Positive Film"`, is for the `epson2` backend. For other scanners
   look up the equivalents with `scanimage -d DEVICE --help`.
 - `LENS`, `CAMERA_35`: a default lens per camera, and a default camera for 35mm rolls.
 - `FILMS`: the film list, stock -> box ISO, e.g. `FILMS=([hp5]=400 [kentmere400]=400)`. `--film`
-  only takes films on it; `filmscan roll --new-film delta3200=3200` adds one. `filmscan films` lists it.
+  only takes films on it; `agx roll --new-film delta3200=3200` adds one. `agx films` lists it.
 
-The environment variables `FILMSCAN_DIR` and `FILMSCAN_SCANNER` override the config.
+The environment variables `AGX_DIR` and `AGX_SCANNER` override the config.
 
-## Scanning a roll: `filmscan roll`
+## Scanning a roll: `agx roll`
 
 ```sh
-filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmere400 --ei 1600 \
+agx roll --camera rb67 --format 645 --title candid-portraits --film kentmere400 --ei 1600 \
             --dev id11 --shot 2026-11 --mount glass
 ```
 
@@ -73,7 +75,7 @@ Another bed of the same roll: run it again with `--id 0007` (camera, format, fil
 ### One neg in high res: `--frame`
 
 ```sh
-filmscan roll --id 0012 --frame 23 --mount holder
+agx roll --id 0012 --frame 23 --mount holder
 ```
 
 For a keeper from a roll that's already in the archive. `--frame` is the edge number printed on
@@ -87,10 +89,10 @@ area, dpi) and a checksum, and prints an estimated paper grade for B&W. For a ke
 and focus height (a holder) matter more than dpi.
 
 `--ei` is the speed you shot at (EI), not the film's ISO. The box ISO comes from the film list and
-the push is worked out from the two, so `filmscan ls` shows e.g. `1600 (+2)`.
+the push is worked out from the two, so `agx ls` shows e.g. `1600 (+2)`.
 
 `--mount` (required) records how the film sat on the bed for that scan: `glass` (bare on the
-glass), `sleeve` (in its sleeve page) or `holder`. `filmscan ls` shows it, so rolls worth
+glass), `sleeve` (in its sleeve page) or `holder`. `agx ls` shows it, so rolls worth
 re-scanning in a holder are easy to find.
 
 Formats: `35`, `645`, `6x6`, `6x7`, `6x9`.
@@ -111,33 +113,34 @@ film_scans/
   0006_rb67_candid-portraits/
     0006_scan01.tif          raw full-bed scan: the preservation master
     0006_scan01_proof.jpg    6000 px proof
-    0006_scan01_split.jpg    where filmscan-split put the frame boxes
+    0006_scan01_split.jpg    where agx-split put the frame boxes
     0006_frames/0006-07.tif  frame 7 (+ 0006-07_proof.jpg); "0006-07" is the frame's ID
     roll.json  sha256sums  scan.log
 ```
 
 - `roll.json`: the roll's index: schema, id, camera, title, shot, format, film, iso, ei, dev, lens,
-  colour, old_label, scans (file, preset, scanned, mount, frames, crops). `filmscan ls` shows `res`:
-  `proof` if a roll has only 600 dpi scans so far. `filmscan reindex [NNNN]`
+  colour, old_label, scans (file, preset, scanned, mount, frames, crops). `agx ls` shows `res`:
+  `proof` if a roll has only 600 dpi scans so far. `agx reindex [NNNN]`
   rebuilds it from the raw scans' embedded records.
-- `filmscan fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
+- `agx fix 0010 --film kodak-400tx` (also `--title`, `--camera`, `--format`, `--ei`, `--dev`,
   `--shot`, `--lens`, `--old-label`): corrects a roll's details everywhere at once: `roll.json`, the
   folder name, and every file's embedded record (raw scans and frames on a copy, swapped in only if
   `tiffcmp` finds the pixels unchanged), then renews `sha256sums` and logs the change in `scan.log`.
   Refuses to touch a raw scan that already fails its checksum.
-- `filmscan ls [--camera C]`: table of all rolls. `filmscan verify`: checks every raw against
+- `agx ls [--camera C]`: table of all rolls. `agx verify`: checks every raw against
   `sha256sums`, and every file's embedded record against `roll.json` (run it after any disk trouble).
 
 ## Metadata
 
 Like a DICOM file, every file describes itself: each raw scan, frame and proof carries the full
-record of everything above it (roll, scan, frame) as XMP, written by `filmscan-meta`.
+record of everything above it (roll, scan, frame) as XMP, written by `agx-meta`.
 
 - Standard fields photo apps read: `dc:title`, `dc:identifier` (`0006_scan01`, `0006-07`),
   `dc:subject` (film, developer, format, camera), EXIF `Model` (camera), `LensModel`,
   `ExposureIndex` and `ISO` (the EI, with `SensitivityType` = exposure index), and `CreateDate`
   (when it was scanned).
-- The `filmscan` namespace (`https://github.com/CMonnin/filmscan/ns/1.0/`): a schema version, a
+- The `filmscan` namespace (`https://github.com/CMonnin/filmscan/ns/1.0/`; agx was called filmscan,
+  and the namespace keeps that name so files already written stay valid): a schema version, a
   UUID per file (kept through corrections, new for a rescan) and the complete record as JSON,
   including the box ISO and push, where a frame was cut from (scan and crop) and what a proof
   was made from.
@@ -146,32 +149,32 @@ record of everything above it (roll, scan, frame) as XMP, written by `filmscan-m
   `photoshop:DateCreated`. Raw scans and frames have no EXIF `DateTimeOriginal`, which would need a
   made-up day and time. Proofs, as access copies, do get one (the start of the shot date) so photo
   apps sort them by when they were shot; their record marks it as approximate.
-- `filmscan-meta show FILE` prints a file's record.
+- `agx-meta show FILE` prints a file's record.
 - Frames are numbered by position, in reading order: vertical strips left to right with frames top
   to bottom; horizontal strips top to bottom with frames left to right. Lay strips in roll order
   so this matches the roll. A second bed's frames continue the numbering.
 
 ## Scripts
 
-- `filmscan`: `roll`, the archive commands above, and `preview` (a 75 dpi look at the bed, not
-  archived). Every scan goes into the archive through `roll`. Run `filmscan --help`. When a scan
+- `agx`: `roll`, the archive commands above, and `preview` (a 75 dpi look at the bed, not
+  archived). Every scan goes into the archive through `roll`. Run `agx --help`. When a scan
   finishes or fails it shows a desktop popup via `notify-send`, if available.
-- `filmscan-area`: finds a single neg on a preview and draws the box to scan (used by `--frame`).
-- `filmscan-positive`: inverts a raw 16-bit negative scan into a levelled 6000 px `_proof.jpg`
+- `agx-area`: finds a single neg on a preview and draws the box to scan (used by `--frame`).
+- `agx-positive`: inverts a raw 16-bit negative scan into a levelled 6000 px `_proof.jpg`
   (`--tiff` also writes a full-size 16-bit positive; it isn't kept by default because it can be rebuilt
   from the raw). Levels are set once for the whole image: the black point is the film base (65535 if
   the base clips like the empty bed), and the white point is the densest film, ignoring the empty bed
   and opaque holder or tape (< 256). Frames that differ a lot in exposure get poor levels on a
   full-bed proof; split them for per-frame levels.
-- `filmscan-split`: cuts a full-bed scan into one TIFF per frame (+ a per-frame proof) and writes
+- `agx-split`: cuts a full-bed scan into one TIFF per frame (+ a per-frame proof) and writes
   `<scan>_split.jpg` with the boxes drawn in; `--dry-run` writes only that. In a roll folder it reads
   the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Run it
   when you need frame files. Strips may run top to bottom or left to right (as in a 35mm sleeve
   page; it works out which, `--orient v|h` overrides), all the same way, with bed or sleeve showing
   between them; when it can't see the gaps between frames it cuts each strip evenly, which works if
   the frames are evenly spaced. Crops aren't deskewed.
-- Paper grade estimate: `filmscan-split` also prints an estimated paper grade for each B&W
-  frame and keeps them in `<id>_frames/grades.txt`; `filmscan-positive --grade-only FRAME.tif`
+- Paper grade estimate: `agx-split` also prints an estimated paper grade for each B&W
+  frame and keeps them in `<id>_frames/grades.txt`; `agx-positive --grade-only FRAME.tif`
   prints one for any frame. It's the frame's density range (thinnest shadows to densest
   highlights, 1st/99th percentile of the inner 80%) matched to Ilford Multigrade's ranges
   (00 = 1.8 ... 2 = 1.1 ... 5 = 0.5). A starting point for test strips, not a reading: it's
@@ -186,7 +189,7 @@ Measured on an Epson V750; other scanners will differ in the details.
 
 - Take the reflective mat out of the lid for film. Take strips out of their sleeves to scan.
 - Film goes **shiny base side down** on the glass. Otherwise the scan is mirrored; fix it with
-  `filmscan-positive --flip`.
+  `agx-positive --flip`.
 - Lay strips all the same way (top to bottom, or left to right as in a 35mm sleeve page), about
   1 cm below the top (reference-arrow) edge, a few mm apart and clear of the side edges. The V750's
   8x10 film area is 203 x 254 mm: three 120 strips across; a 645 roll (16 frames) needs two beds.

@@ -1,4 +1,5 @@
-# exiftool config for filmscan's XMP: the filmscan namespace (schema version,
+# exiftool config for agx's XMP: the filmscan namespace (agx's former name, kept
+# so existing files stay valid: schema version,
 # per-file UUID, full record as JSON) and dcterms:created (EDTF shot date).
 %Image::ExifTool::UserDefined = (
     'Image::ExifTool::XMP::Main' => {

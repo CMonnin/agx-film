@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Embedded metadata for a filmscan roll: every file describes itself.
+"""Embedded metadata for a agx roll: every file describes itself.
 
 Usage:
-  filmscan-meta sync DIR [--log TEXT]   write each file's record where it differs
-  filmscan-meta check DIR               report files whose record differs (exit 1)
-  filmscan-meta reindex DIR             rebuild DIR/roll.json from the raw scans
-  filmscan-meta show FILE               print a file's embedded record
+  agx-meta sync DIR [--log TEXT]   write each file's record where it differs
+  agx-meta check DIR               report files whose record differs (exit 1)
+  agx-meta reindex DIR             rebuild DIR/roll.json from the raw scans
+  agx-meta show FILE               print a file's embedded record
 
 Like a DICOM file, each raw scan, frame and proof carries the full record of
 everything above it (roll -> scan -> frame) as XMP: standard fields that photo
 apps read (dc:title, dc:identifier, dc:subject, EXIF Model, LensModel,
 ExposureIndex, CreateDate = when scanned) plus the complete record as JSON in
-the filmscan namespace, with a schema version and a UUID per file. roll.json
+the filmscan namespace (agx's former name), with a schema version and a UUID per file. roll.json
 is the roll's index: 'reindex' rebuilds it from the raw scans.
 
 Dates are never made more precise than known. The shot date is EDTF
@@ -35,7 +35,7 @@ import uuid as uuidlib
 from datetime import datetime
 
 SCHEMA = 1
-NS_CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "filmscan.exiftool")
+NS_CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "agx.exiftool")
 ROLL_KEYS = ["id", "camera", "title", "shot", "format", "film", "iso", "ei", "dev",
              "lens", "colour", "old_label"]
 SCAN_KEYS = ["file", "preset", "scanned", "mount"]
@@ -44,12 +44,15 @@ DPI = {"contact-full": 2400, "contact-full-bw": 2400, "contact": 600, "contact-b
 
 
 def die(msg):
-    sys.exit(f"filmscan-meta: {msg}")
+    sys.exit(f"agx-meta: {msg}")
 
 
 def exiftool(*args, capture=True):
-    r = subprocess.run(["exiftool", "-config", NS_CONFIG, *args],
-                       capture_output=capture, text=True)
+    try:
+        r = subprocess.run(["exiftool", "-config", NS_CONFIG, *args],
+                           capture_output=capture, text=True)
+    except FileNotFoundError:
+        die("exiftool not found (Arch: perl-image-exiftool, Debian: libimage-exiftool-perl)")
     if r.returncode:
         die(f"exiftool failed: {r.stderr.strip() or r.stdout.strip()}")
     return r.stdout
@@ -241,7 +244,7 @@ def cmd_sync(d, note):
     for p in masters:
         name = os.path.basename(p)
         if name in sums and sha256(p) != sums[name]:
-            die(f"{name} doesn't match sha256sums; not touching it (run filmscan verify)")
+            die(f"{name} doesn't match sha256sums; not touching it (run agx verify)")
     for path, kind, rec in todo:
         write(path, kind, rec)
         if kind == "master":
@@ -269,13 +272,13 @@ def cmd_reindex(d):
         if re.fullmatch(r"\d{4}_((e[0-9a-z]+_)?scan|check)\d\d\.tif", name):
             rec = embedded(os.path.join(d, name))
             if rec is None:
-                die(f"{name} has no embedded record; run 'filmscan-meta sync' first")
+                die(f"{name} has no embedded record; run 'agx-meta sync' first")
             recs.append(rec)
     if not recs:
         die(f"{d}: no raw scans with records")
     rolls = {json.dumps(r["roll"], sort_keys=True) for r in recs}
     if len(rolls) > 1:
-        die(f"{d}: the raw scans disagree about the roll; fix it with 'filmscan fix'")
+        die(f"{d}: the raw scans disagree about the roll; fix it with 'agx fix'")
     roll = {k: v for k, v in recs[0]["roll"].items() if k != "push"}
     frames = {}
     fdir = os.path.join(d, f"{roll['id']}_frames")
@@ -317,7 +320,7 @@ def main():
     if cmd == "show":
         rec = embedded(target)
         if rec is None:
-            die(f"{target}: no filmscan record")
+            die(f"{target}: no agx record")
         print(json.dumps(rec, indent=2, sort_keys=True))
     elif cmd == "sync":
         note = a[a.index("--log") + 1] if "--log" in a else ""
