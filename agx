@@ -7,7 +7,10 @@
 # Usage:
 #   agx roll --format F --title T --film S --ei N --mount M [--camera C] [options]
 #                                    scan a roll of film (see below)
-#   agx ls [--camera C]         table of all rolls
+#   agx ls [-lhtSr] [--camera C]
+#                                    table of all rolls; -l adds size and last scan,
+#                                    -h human sizes, -t newest first, -S largest first,
+#                                    -r reverse
 #   agx verify                  check every roll's raw scans against sha256sums,
 #                                    and every file's embedded metadata against roll.json
 #   agx fix NNNN [--title T] [--camera C] [--format F] [--film S] [--ei N]
@@ -189,21 +192,59 @@ case $cmd in
         echo "pixel -> mm: multiply by $(awk "BEGIN{printf \"%.4f\", 25.4/$PREVIEW_DPI}")"
         exit 0 ;;
     ls)
-        cam=""
-        [[ ${1:-} == --camera ]] && cam=${2:?--camera needs a value}
+        # ls-style flags, combinable (-lht): -l long (adds size and last scan),
+        # -h human sizes, -t newest scan first, -S largest first, -r reverse.
+        cam="" long=0 human=0 sortby=id rev=0
+        while [[ $# -gt 0 ]]; do
+            case $1 in
+                --camera) cam=${2:?--camera needs a value}; shift 2 ;;
+                -[a-zA-Z]*)
+                    for ((i = 1; i < ${#1}; i++)); do
+                        case ${1:i:1} in
+                            l) long=1 ;; h) human=1 ;; t) sortby=time ;; S) sortby=size ;; r) rev=1 ;;
+                            *) die "ls: unknown flag -${1:i:1} (use -l -h -t -S -r, --camera C)" ;;
+                        esac
+                    done; shift ;;
+                *) die "ls: unknown argument '$1'" ;;
+            esac
+        done
         mapfile -t dirs < <(roll_dirs)
         [[ ${#dirs[@]} -gt 0 ]] || { echo "(no rolls in $OUT_ROOT)"; exit 0; }
-        { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tres\tmount"
-          for d in "${dirs[@]}"; do
-              jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
-                  [.id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) * 10 | round / 10 | tostring))" else "" end),
-                   (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
-                   (.scans | length),
-                   ((if any(.scans[]; .preset | startswith("contact-full")) then "full" else "proof" end)
-                    + ([.scans[] | select(.preset | startswith("frame"))] | length
-                       | if . > 0 then " +\(.) frame" else "" end)),
-                   ([.scans[] | .mount // "?"]
-                    | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
+        rows=$(for d in "${dirs[@]}"; do
+            size=0
+            [[ $long -eq 1 || $sortby == size ]] && size=$(du -sb "$d" | cut -f1)
+            jq -r --arg cam "$cam" --arg size "$size" 'select($cam == "" or .camera == $cam) |
+                [.id, ([.scans[].scanned] | max // "-"), $size,
+                 .id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) * 10 | round / 10 | tostring))" else "" end),
+                 (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
+                 (.scans | length),
+                 ((if any(.scans[]; .preset | startswith("contact-full")) then "full" else "proof" end)
+                  + ([.scans[] | select(.preset | startswith("frame"))] | length
+                     | if . > 0 then " +\(.) frame" else "" end)),
+                 ([.scans[] | .mount // "?"]
+                  | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
+        done)
+        [[ -n $rows ]] || { echo "(no rolls${cam:+ for camera $cam})"; exit 0; }
+        # Like ls: name ascending; -t and -S newest/largest first; -r flips any of them.
+        case $sortby in
+            id)   k=1,1;  desc=0 ;;
+            time) k=2,2;  desc=1 ;;
+            size) k=3,3n; desc=1 ;;
+        esac
+        [[ $(( desc ^ rev )) -eq 1 ]] && k+=r
+        key=(-t $'\t' -k"$k")
+        { if [[ $long -eq 1 ]]; then
+              echo -e "size\tlast scan\tid\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tres\tmount"
+          else
+              echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tres\tmount"
+          fi
+          sort "${key[@]}" <<< "$rows" | while IFS=$'\t' read -r _id when size rest; do
+              if [[ $long -eq 1 ]]; then
+                  [[ $human -eq 1 ]] && size=$(numfmt --to=iec "$size")
+                  printf '%s\t%s\t%s\n' "$size" "${when%:*}" "$rest"
+              else
+                  printf '%s\n' "$rest"
+              fi
           done; } | column -t -s $'\t'
         exit 0 ;;
     films)
