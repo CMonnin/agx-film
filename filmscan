@@ -181,7 +181,7 @@ case $cmd in
         { echo -e "id\tcamera\ttitle\tshot\tfmt\tfilm\tei\tdev\tlens\tscans\tres\tmount"
           for d in "${dirs[@]}"; do
               jq -r --arg cam "$cam" 'select($cam == "" or .camera == $cam) |
-                  [.id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) | tostring))" else "" end),
+                  [.id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) * 10 | round / 10 | tostring))" else "" end),
                    (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
                    (.scans | length),
                    ((if any(.scans[]; .preset | startswith("contact-full")) then "full" else "proof" end)
