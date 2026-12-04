@@ -152,11 +152,21 @@ add_film() {
     echo "added $name (ISO $iso) to the film list in $CONFIG_DIR/config"
 }
 
+# Same image: size, bands and sample format, then the pixels. tiffcmp alone
+# exits 0 for a 16-bit and an 8-bit copy, so check the shape first.
+same_pixels() {
+    local f
+    for f in width height bands format; do
+        [[ $(vipsheader -f $f "$1") == "$(vipsheader -f $f "$2")" ]] || return 1
+    done
+    tiffcmp -t "$1" "$2" >/dev/null 2>&1
+}
+
 # Rewrite a raw scan with lossless deflate; keep it only if the pixels match.
 compress_raw() {
     local f=$1 tmp="${1%.tif}.deflate.tmp.tif"
     vips tiffsave "$f" "$tmp" --compression deflate 2>/dev/null || { rm -f "$tmp"; return 1; }
-    if tiffcmp -t "$f" "$tmp" >/dev/null 2>&1; then
+    if same_pixels "$f" "$tmp"; then
         mv "$tmp" "$f"
     else
         rm -f "$tmp"
@@ -186,6 +196,13 @@ cmd=${1:-}
 [[ -n $cmd ]] || usage 1
 shift
 
+# Never create the archive itself: if it's missing (e.g. an NFS share not mounted)
+# a new roll would land on the local disk and IDs would start again at 0001.
+case $cmd in
+    roll|mf|verify|fix|reindex)
+        [[ -d $OUT_ROOT ]] || die "archive $OUT_ROOT not found (not mounted? to start a new one: mkdir -p $OUT_ROOT)" ;;
+esac
+
 case $cmd in
     -h|--help|help) usage ;;
     preview|preview-bed)
@@ -199,6 +216,7 @@ case $cmd in
         while [[ $# -gt 0 ]]; do
             case $1 in
                 --camera) cam=${2:?--camera needs a value}; shift 2 ;;
+                --help) usage ;;
                 -[a-zA-Z]*)
                     for ((i = 1; i < ${#1}; i++)); do
                         case ${1:i:1} in
@@ -210,6 +228,7 @@ case $cmd in
                     OUT_ROOT=${1%/}; shift ;;
             esac
         done
+        [[ -d $OUT_ROOT ]] || die "ls: archive $OUT_ROOT not found (not mounted?)"
         mapfile -t dirs < <(roll_dirs)
         [[ ${#dirs[@]} -gt 0 ]] || { echo "(no rolls in $OUT_ROOT)"; exit 0; }
         rows=$(for d in "${dirs[@]}"; do
@@ -273,6 +292,7 @@ case $cmd in
         pgrep -af scanimage | grep -qF "$dir/" && die "fix: roll $id is being scanned"
         filt='.' args=() what=()
         while [[ $# -gt 0 ]]; do
+            [[ $1 == -h || $1 == --help ]] && usage
             v=${2:?$1 needs a value}
             case $1 in
                 --title|--camera|--dev) k=${1#--}; v=$(slug "$k" "$v") ;;
@@ -509,12 +529,20 @@ printf '%s  scanimage' "$(date '+%F %T')" >> "$dir/scan.log"
 printf ' %q' "${args[@]}" >> "$dir/scan.log"
 echo >> "$dir/scan.log"
 
+# A failed or interrupted scan leaves no partial TIFF, and a new roll's folder
+# goes too, so the same ID is offered again.
+scan_cleanup() {
+    rm -f "$out"
+    [[ -f $dir/roll.json ]] || { rm -f "$dir/scan.log"; rmdir "$dir" 2>/dev/null || true; }
+}
+trap 'scan_cleanup; exit 130' INT TERM
 SECONDS=0
 if ! scanimage "${args[@]}"; then
-    rm -f "$out"
+    scan_cleanup
     notify -u critical "Scan failed" "$cmd $label"
     die "scan failed"
 fi
+trap - INT TERM
 echo "done: $out"
 took=$(printf '%dm%02ds' $((SECONDS / 60)) $((SECONDS % 60)))
 
@@ -543,17 +571,21 @@ echo "compressing raw (lossless) ..."
 compress_raw "$out" || notify -u critical "Compression failed" "$(basename "$out") kept uncompressed"
 
 # Embedded metadata (pixels verified unchanged) and the master's checksum.
-if [[ -n $roll_json ]]; then
-    agx-meta sync "$dir" --log "scan $(basename "$out")" \
-        || notify -u critical "Metadata failed" "$(basename "$out"): run agx-meta sync"
+# Without them the raw has no checksum: the scan is kept, but agx exits 1.
+status=0
+if ! agx-meta sync "$dir" --log "scan $(basename "$out")"; then
+    echo "agx: metadata/checksum failed for $(basename "$out"); run: agx-meta sync $dir" >&2
+    notify -u critical "Metadata failed" "$(basename "$out"): run agx-meta sync"
+    status=1
 fi
 
 if ! agx-positive "$out"; then
     echo "agx: proof failed (raw scan kept)" >&2
     notify -u critical "Proof failed" "$(basename "$out") (raw scan kept)"
-    exit 0
+    exit 1
 fi
-[[ -n $roll_json ]] && { agx-meta sync "$dir" --log "proof" || true; }
+agx-meta sync "$dir" --log "proof" || status=1
 # A single neg: estimate its paper grade (B&W).
 [[ -n ${frame:-} && $mode == Gray ]] && { agx-positive --grade-only "$out" || true; }
 notify "Scan done ($took)" "$label/$(basename "$out")"
+exit $status

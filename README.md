@@ -37,7 +37,9 @@ The scripts call each other by name, so they need to be on your `PATH`. `agx-met
 
 Optional: copy `config.example` to `~/.config/agx/config` and edit it. It sets:
 
-- `AGX_DIR`: where rolls are stored (default `~/film_scans`).
+- `AGX_DIR`: where rolls are stored (default `~/film_scans`). agx never creates it: if it's
+  missing (say a network share isn't mounted) agx stops rather than start new IDs elsewhere.
+  Create it once with `mkdir -p`.
 - `SCANNER`: the `scanimage` device (default: the first one `scanimage -L` lists).
 - `SCAN_OPTS`: the options that select the film/transparency unit. The default,
   `--source TPU8x10 --film-type "Positive Film"`, is for the `epson2` backend. For other scanners
@@ -74,6 +76,10 @@ agx roll --camera rb67 --format 645 --title candid-portraits --film kentmere400 
 7. Writes a 6000 px JPEG proof, which gets the record too.
 
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
+
+If a scan fails or is interrupted, nothing is left of it, so a new roll's ID is offered again.
+`agx roll` exits non-zero if the raw is kept but its metadata, checksum or proof failed; the
+message says what to run.
 
 ### One neg in high res: `--frame`
 
@@ -134,7 +140,8 @@ film_scans/
   otherwise the configured one. Flags work like `ls`: `-l` adds each roll's
   size and last scan, `-h` human-readable sizes, `-t` newest scan first, `-S` largest first, `-r`
   reverses; combine them (`agx ls -lht`). `agx verify`: checks every raw against
-  `sha256sums`, and every file's embedded record against `roll.json` (run it after any disk trouble).
+  `sha256sums` (and that none is missing or unlisted), and every file's embedded record against
+  `roll.json` (run it after any disk trouble).
 
 ## Metadata
 
@@ -178,7 +185,9 @@ record of everything above it (roll, scan, frame) as XMP, written by `agx-meta`.
   darktable's negadoctor for real colour work.
 - `agx-split`: cuts a full-bed scan into one TIFF per frame (+ a per-frame proof) and writes
   `<scan>_split.jpg` with the boxes drawn in; `--dry-run` writes only that. In a roll folder it reads
-  the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Run it
+  the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count.
+  Frame numbers run on across beds, so splitting a bed again is refused if its frame count
+  changes and a later bed is already split. Run it
   when you need frame files. Strips may run top to bottom or left to right (as in a 35mm sleeve
   page; it works out which, `--orient v|h` overrides), all the same way, with bed or sleeve showing
   between them; when it can't see the gaps between frames it cuts each strip evenly, which works if

@@ -23,7 +23,9 @@ strips top to bottom with frames left to right. Lay strips in roll order.
 
 In a roll folder (roll.json from 'agx roll'), frames go to <id>_frames/<id>-NN.tif
 and numbering continues across beds: scan02's frames follow scan01's, so split
-the beds in order. Elsewhere: SCAN_frames/SCAN_fNN.tif.
+the beds in order. Splitting a bed again is refused if its frame count changes
+and a later bed is already split (that would renumber its frames).
+Elsewhere: SCAN_frames/SCAN_fNN.tif.
 
 How it works (on a 100 dpi copy): strips are the columns with image content in
 them. In each strip, the gaps between frames are rows of plain film base
@@ -342,6 +344,15 @@ def main():
     if o["dry"]:
         return
 
+    if idx is not None and roll["scans"][idx].get("frames", len(rects)) != len(rects):
+        # Frame numbers run on across beds: a new count would overwrite or
+        # renumber the frames of the beds after this one.
+        later = [sc["file"] for sc in roll["scans"][idx + 1:] if "frames" in sc]
+        if later:
+            sys.exit(f"agx-split: {scan} had {roll['scans'][idx]['frames']} frames, now "
+                     f"{len(rects)}; that would renumber the frames of {', '.join(later)}. "
+                     "Not splitting.")
+
     os.makedirs(outdir, exist_ok=True)
     if idx is not None and "frames" in roll["scans"][idx]:
         # Re-split of this bed: remove its previous frames first.
@@ -380,9 +391,13 @@ def main():
                 f.write(f"{k}  {old[k]}\n")
         print(f"wrote {gpath}")
     if idx is not None:
-        roll["scans"][idx]["frames"] = len(rects)
+        # Re-read roll.json: 'agx roll' may have added a bed while this ran.
+        with open(o["rj"]) as f:
+            roll = json.load(f)
+        me = next(sc for sc in roll["scans"] if sc["file"] == scan)
+        me["frames"] = len(rects)
         # Where each frame was cut from (full-res px L,T,W,H): embedded as provenance.
-        roll["scans"][idx]["crops"] = [list(map(int, r)) for r in rects]
+        me["crops"] = [list(map(int, r)) for r in rects]
         tmp = o["rj"] + ".tmp"
         with open(tmp, "w") as f:
             json.dump(roll, f, indent=2)

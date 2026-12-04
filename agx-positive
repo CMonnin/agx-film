@@ -169,6 +169,9 @@ def colour_positive(img, out):
 
 
 def main():
+    for a in sys.argv[1:]:
+        if a.startswith("-") and a not in ("--flip", "--tiff", "--grade", "--grade-only"):
+            sys.exit(__doc__)
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flip = "--flip" in sys.argv
     want_tiff = "--tiff" in sys.argv

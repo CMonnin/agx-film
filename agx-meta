@@ -67,6 +67,17 @@ def embedded(path):
         return None
 
 
+def same_pixels(a, b):
+    """Same size, bands, sample format and pixels. tiffcmp alone exits 0 for a
+    16-bit and an 8-bit copy, so the shape is checked first."""
+    for f in ("width", "height", "bands", "format"):
+        hs = [subprocess.run(["vipsheader", "-f", f, p], capture_output=True, text=True).stdout
+              for p in (a, b)]
+        if hs[0] != hs[1] or not hs[0]:
+            return False
+    return subprocess.run(["tiffcmp", "-t", a, b], capture_output=True).returncode == 0
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -208,8 +219,7 @@ def write(path, kind, rec):
     try:
         subprocess.run(["cp", "--preserve=mode", path, tmp], check=True)
         exiftool("-overwrite_original", *args, tmp)
-        same = subprocess.run(["tiffcmp", "-t", path, tmp], capture_output=True).returncode == 0
-        if not same:
+        if not same_pixels(path, tmp):
             die(f"pixels differ after writing metadata to {path}; left as it was")
         os.replace(tmp, path)
     finally:
@@ -249,7 +259,10 @@ def cmd_sync(d, note):
         write(path, kind, rec)
         if kind == "master":
             # Renew its checksum straight away, so a later failure can't leave it stale.
-            sums[os.path.basename(path)] = sha256(path)
+            # Re-read the file first: another agx may have added a scan meanwhile.
+            h = sha256(path)
+            sums = read_sums(d)
+            sums[os.path.basename(path)] = h
             write_sums(d, sums)
         print(f"wrote metadata: {os.path.relpath(path, d)}")
     names = ", ".join(os.path.relpath(p, d) for p, _, _ in todo)
@@ -259,9 +272,21 @@ def cmd_sync(d, note):
 
 def cmd_check(d):
     todo = plan(d)
+    name = os.path.basename(d)
     for path, _, _ in todo:
-        print(f"{os.path.basename(d)}: metadata out of date: {os.path.relpath(path, d)}")
-    return 1 if todo else 0
+        print(f"{name}: metadata out of date: {os.path.relpath(path, d)}")
+    # sha256sum -c only checks what's listed: a raw scan missing from it, or
+    # missing altogether, would otherwise never be noticed.
+    sums, bad = read_sums(d), []
+    for sc in json.load(open(os.path.join(d, "roll.json")))["scans"]:
+        if not os.path.exists(os.path.join(d, sc["file"])):
+            bad.append(f"{name}: raw scan missing: {sc['file']}")
+        elif sc["file"] not in sums:
+            bad.append(f"{name}: raw scan has no checksum: {sc['file']} "
+                       f"(cd {d} && sha256sum {sc['file']} >> sha256sums)")
+    for line in bad:
+        print(line)
+    return 1 if todo or bad else 0
 
 
 def cmd_reindex(d):
