@@ -25,7 +25,7 @@ sudo apt install sane-utils python3-numpy libvips-tools libtiff-tools libimage-e
 
 git clone https://github.com/CMonnin/filmscan.git
 cd filmscan
-ln -s "$PWD/filmscan" "$PWD/filmscan-positive" "$PWD/filmscan-split" "$PWD/filmscan-meta" ~/.local/bin/
+ln -s "$PWD/filmscan" "$PWD/filmscan-positive" "$PWD/filmscan-split" "$PWD/filmscan-meta" "$PWD/filmscan-area" ~/.local/bin/
 ```
 
 The scripts call each other by name, so they need to be on your `PATH`. `filmscan-meta` finds
@@ -69,6 +69,22 @@ filmscan roll --camera rb67 --format 645 --title candid-portraits --film kentmer
 7. Writes a 6000 px JPEG proof, which gets the record too.
 
 Another bed of the same roll: run it again with `--id 0007` (camera, format, film and EI must match).
+
+### One neg in high res: `--frame`
+
+```sh
+filmscan roll --id 0012 --frame 23 --mount holder
+```
+
+For a keeper from a roll that's already in the archive. `--frame` is the edge number printed on
+the neg (`23`, `23a`), which is how you'll find it in the sleeve; it stays separate from the
+positional numbers of split frames (`0012-07`). The roll's details come from its `roll.json`.
+Put one neg on the bed: the preview finds it and shows the box it will scan (red, 5 mm margin);
+confirm, or `r` to preview again after moving it, or give `--area L,T,W,H` in mm yourself. It
+scans just that box at `FRAME_DPI` (default 3200; the V750 resolves about 2300 dpi, so more
+mostly makes bigger files) to `<id>_e23_scan01.tif`, with a proof, full metadata (edge number,
+area, dpi) and a checksum, and prints an estimated paper grade for B&W. For a keeper, flatness
+and focus height (a holder) matter more than dpi.
 
 `--ei` is the speed you shot at (EI), not the film's ISO. The box ISO comes from the film list and
 the push is worked out from the two, so `filmscan ls` shows e.g. `1600 (+2)`.
@@ -140,6 +156,7 @@ record of everything above it (roll, scan, frame) as XMP, written by `filmscan-m
 - `filmscan`: `roll`, the archive commands above, and `preview` (a 75 dpi look at the bed, not
   archived). Every scan goes into the archive through `roll`. Run `filmscan --help`. When a scan
   finishes or fails it shows a desktop popup via `notify-send`, if available.
+- `filmscan-area`: finds a single neg on a preview and draws the box to scan (used by `--frame`).
 - `filmscan-positive`: inverts a raw 16-bit negative scan into a levelled 6000 px `_proof.jpg`
   (`--tiff` also writes a full-size 16-bit positive; it isn't kept by default because it can be rebuilt
   from the raw). Levels are set once for the whole image: the black point is the film base (65535 if

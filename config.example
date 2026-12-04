@@ -23,6 +23,9 @@
 # 'filmscan roll --new-film name=iso' appends one to this file.
 #FILMS=([hp5]=400 [kentmere400]=400 [kodak-400tx]=400)
 
+# dpi for single-neg frame scans (filmscan roll --frame).
+#FRAME_DPI=3200
+
 # Default --camera for --format 35.
 #CAMERA_35=om-2
 

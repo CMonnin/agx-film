@@ -37,6 +37,12 @@
 #   --res R         full (default): whole bed at 2400 dpi, the archive scan -> <id>_scanNN.tif
 #                   proof: whole bed at 600 dpi, a quick contact sheet -> <id>_checkNN.tif
 #                   (catalogues a roll cheaply; a later full scan with --id joins it)
+#   --frame N       a high-res scan of one neg from an existing roll (needs --id and --mount):
+#                   N is the edge number printed on the neg, e.g. 23 or 23a. The roll's details
+#                   come from its roll.json. The preview finds the neg and shows the box to
+#                   scan (5 mm margin); it scans just that at FRAME_DPI (default 3200) to
+#                   <id>_e<N>_scanNN.tif. One neg on the bed at a time.
+#   --area L,T,W,H  with --frame: scan this area (mm) instead of the box found in the preview
 #   --colour        colour instead of B&W
 #   --no-preview    skip the placement check
 #   Scans to <root>/<id>_<camera>_<title>/<id>_scanNN.tif. Every file carries the
@@ -49,7 +55,7 @@
 # recompressed losslessly (deflate, verified bit-exact) and gets a
 # <name>_proof.jpg (6000 px) via filmscan-positive.
 # Config: ~/.config/filmscan/config (bash, optional; see config.example):
-#   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS.
+#   FILMSCAN_DIR, SCANNER, SCAN_OPTS, LENS, CAMERA_35, FILMS, FRAME_DPI.
 # Env: FILMSCAN_DIR and FILMSCAN_SCANNER override the config.
 
 set -euo pipefail
@@ -63,6 +69,7 @@ SCAN_OPTS=(--source TPU8x10 --film-type "Positive Film")  # epson2 film options
 declare -A LENS=()                                 # default lens per camera
 CAMERA_35=""                                       # default --camera for --format 35
 declare -A FILMS=()                                # film list: stock -> box ISO
+FRAME_DPI=3200                                     # dpi of single-neg frame scans
 _env_dir=${FILMSCAN_DIR:-}
 FILMSCAN_DIR=""
 # shellcheck source=/dev/null
@@ -177,7 +184,9 @@ case $cmd in
                   [.id, .camera, .title, (.shot // "-"), .format, .film, ((.ei // "?") | tostring) + (if .ei and .iso and .ei != .iso then " (\(if .ei > .iso then "+" else "" end)\((((.ei / .iso | log2) * 3 | round) / 3) | tostring))" else "" end),
                    (.dev // "-"), ((.lens // []) | if length == 0 then "-" else join(",") end),
                    (.scans | length),
-                   (if any(.scans[]; .preset | startswith("contact-full")) then "full" else "proof" end),
+                   ((if any(.scans[]; .preset | startswith("contact-full")) then "full" else "proof" end)
+                    + ([.scans[] | select(.preset | startswith("frame"))] | length
+                       | if . > 0 then " +\(.) frame" else "" end)),
                    ([.scans[] | .mount // "?"]
                     | unique | if length == 0 then "-" else join(",") end)] | @tsv' "$d/roll.json"
           done; } | column -t -s $'\t'
@@ -261,7 +270,7 @@ esac
 dir="" meta="" roll_json="" stem=""
 if [[ $cmd == roll || $cmd == mf ]]; then
     camera="" format="" title="" film="" ei="" mdev="" shot="" lens="" id="" old_label="" mount="" new_film=""
-    colour=0 do_preview=1 res=full
+    colour=0 do_preview=1 res=full frame="" area=""
     while [[ $# -gt 0 ]]; do
         case $1 in
             --camera) camera=$(slug camera "${2:?--camera needs a value}"); shift 2 ;;
@@ -277,15 +286,40 @@ if [[ $cmd == roll || $cmd == mf ]]; then
             --old-label) old_label=${2:?--old-label needs a value}; shift 2 ;;
             --mount)  mount=${2:?--mount needs a value}; shift 2 ;;
             --res)    res=${2:?--res needs full or proof}; shift 2 ;;
+            --frame)  frame=${2:?--frame needs the edge number}; shift 2 ;;
+            --area)   area=${2:?--area needs L,T,W,H in mm}; shift 2 ;;
             --colour|--color) colour=1; shift ;;
             --no-preview) do_preview=0; shift ;;
             *) die "roll: unknown option '$1' (try --help)" ;;
         esac
     done
     [[ -z $camera && $format == 35 ]] && camera=$CAMERA_35
+    if [[ -n $frame ]]; then
+        # One neg of an existing roll: its details come from roll.json.
+        frame=${frame,,}
+        [[ $frame =~ ^[0-9]{1,2}a?$ ]] || die "roll: --frame is the edge number printed on the neg, e.g. 23 or 23a"
+        [[ -n $id ]] || die "roll: --frame needs --id, the roll the neg belongs to"
+        [[ -n $mount ]] || die "roll: --mount is required"
+        [[ $res == full ]] || die "roll: --res doesn't apply to --frame (frame scans are ${FRAME_DPI} dpi)"
+        for v in camera format title film ei mdev shot lens old_label new_film; do
+            [[ -z ${!v} ]] || die "roll: with --frame the roll's details come from its roll.json (correct them with 'filmscan fix')"
+        done
+        [[ $id =~ ^[0-9]{4}$ ]] || die "roll: --id is 4 digits, e.g. 0007"
+        mapfile -t found < <(ls -d "$OUT_ROOT/${id}_"*/ 2>/dev/null)
+        [[ ${#found[@]} -eq 1 && -f ${found[0]}roll.json ]] || die "roll: no roll $id in $OUT_ROOT; scan the roll first"
+        IFS=$'\t' read -r camera format title film ei colour < <(jq -r \
+            '[.camera, .format, .title, .film, (.ei // "unknown"), (if .colour then 1 else 0 end)] | @tsv' \
+            "${found[0]}roll.json")
+    elif [[ -n $area ]]; then
+        die "roll: --area is only for --frame scans"
+    fi
     for v in camera format title film ei mount; do
         [[ -n ${!v} ]] || die "roll: --$v is required (try --help)"
     done
+    if [[ -n $area ]]; then
+        [[ $area =~ ^[0-9.]+,[0-9.]+,[0-9.]+,[0-9.]+$ ]] || die "roll: --area is L,T,W,H in mm, e.g. 50,80,50,45"
+        area=${area//,/ }
+    fi
     [[ " $ROLL_FORMATS " == *" $format "* ]] || die "roll: --format must be one of: $ROLL_FORMATS"
     [[ -n $new_film ]] && add_film "$new_film"
     check_film "$film"
@@ -297,7 +331,9 @@ if [[ $cmd == roll || $cmd == mf ]]; then
     [[ -z $lens || $lens =~ ^[0-9a-z.-]+(,[0-9a-z.-]+)*$ ]] || die "roll: --lens e.g. 65mm or 65mm,127mm"
 
     [[ $res =~ ^(full|proof)$ ]] || die "roll: --res must be full or proof"
-    if [[ $res == full ]]; then cmd=contact-full; else cmd=contact; fi
+    if [[ -n $frame ]]; then cmd=frame
+    elif [[ $res == full ]]; then cmd=contact-full
+    else cmd=contact; fi
     [[ $colour -eq 1 ]] || cmd+=-bw
 
     if [[ -n $id ]]; then
@@ -322,33 +358,61 @@ if [[ $cmd == roll || $cmd == mf ]]; then
         got=$(jq -r '"\(.camera) \(.format) \(.film) \(.ei // "unknown")"' "$dir/roll.json")
         [[ $got == "$camera $format $film $ei" ]] || \
             die "roll: roll $id is '$got' (camera format film ei), not '$camera $format $film $ei'"
-        echo "adding a bed to $(basename "$dir")"
+        if [[ -n $frame ]]; then
+            echo "frame scan of edge number $frame for $(basename "$dir")"
+        else
+            echo "adding a bed to $(basename "$dir")"
+        fi
     else
         dir="$OUT_ROOT/${id}_${camera}_${title}"
     fi
     roll_json="$dir/roll.json"
 
+    [[ -n $frame && -z $area && $do_preview -eq 0 ]] && die "roll: --frame needs the preview to find the neg (or give --area)"
     if [[ $do_preview -eq 1 ]]; then
-        pv=$(mktemp --suffix=.png)
+        pv=$(mktemp --suffix=.png) pvbox=$(mktemp --suffix=.png)
         scandev=$(find_device)
         while :; do
             scan_preview "$scandev" "$pv"
+            show=$pv
+            if [[ -n $frame ]]; then
+                fa=$area
+                if [[ -z $fa ]]; then
+                    fa=$(filmscan-area "$pv" "$PREVIEW_DPI" "$pvbox") || fa=""
+                    show=$pvbox
+                fi
+            fi
             viewer_pid=""
             if [[ -n ${DISPLAY:-} ]] && command -v feh >/dev/null; then
-                feh -F --scale-down --image-bg black --title "filmscan preview" "$pv" & viewer_pid=$!
+                feh -F --scale-down --image-bg black --title "filmscan preview" "$show" & viewer_pid=$!
             else
-                echo "preview saved to $pv"
+                echo "preview saved to $show"
             fi
-            echo "Strips all running the same way, in roll order, clear of the edges and each other?"
-            read -r -p "  y = scan full bed, r = preview again (after moving film), n = stop [Y/r/n] " ans || ans=n
+            if [[ -n $frame ]]; then
+                if [[ -z $fa ]]; then
+                    echo "No neg found on the bed."
+                    read -r -p "  r = preview again (after placing it), n = stop [r/N] " ans || ans=n
+                    [[ ${ans,,} == r* ]] && ans=r || ans=n
+                else
+                    read -r l t w h <<< "$fa"
+                    echo "Box to scan (red, with a 5 mm margin): ${w} x ${h} mm at ${l},${t}. One neg only?"
+                    read -r -p "  y = scan it at ${FRAME_DPI} dpi, r = preview again (after moving it), n = stop [Y/r/n] " ans || ans=n
+                fi
+            else
+                echo "Strips all running the same way, in roll order, clear of the edges and each other?"
+                read -r -p "  y = scan full bed, r = preview again (after moving film), n = stop [Y/r/n] " ans || ans=n
+            fi
             [[ -n $viewer_pid ]] && kill "$viewer_pid" 2>/dev/null || true
             [[ ${ans,,} == r* ]] || break
         done
-        rm -f "$pv"
+        rm -f "$pv" "$pvbox"
         [[ ${ans:-y} =~ ^[Yy] ]] || die "stopped; fix placement and run again"
+        [[ -n $frame ]] && area=$fa
     fi
     set --  # roll takes no roll name; dir is set
-    if [[ $res == full ]]; then stem="${id}_scan"; else stem="${id}_check"; fi
+    if [[ -n $frame ]]; then stem="${id}_e${frame}_scan"
+    elif [[ $res == full ]]; then stem="${id}_scan"
+    else stem="${id}_check"; fi
 else
     die "unknown command '$cmd' (try --help)"
 fi
@@ -359,7 +423,14 @@ case $cmd in
     contact-bw)      mode=Gray;  dpi=600 ;;
     contact-full)    mode=Color; dpi=2400 ;;
     contact-full-bw) mode=Gray;  dpi=2400 ;;
+    frame)           mode=Color; dpi=$FRAME_DPI ;;
+    frame-bw)        mode=Gray;  dpi=$FRAME_DPI ;;
 esac
+area_args=()
+if [[ -n $area ]]; then
+    read -r l t w h <<< "$area"
+    area_args=(-l "$l" -t "$t" -x "$w" -y "$h")
+fi
 
 mkdir -p "$dir"
 n=1
@@ -370,9 +441,9 @@ label=$(basename "$dir")
 dev=$(find_device)
 args=(-d "$dev" "${SCAN_OPTS[@]}"
       --mode "$mode" --depth 16 --resolution "$dpi"
-      --format=tiff --progress -o "$out")
+      "${area_args[@]}" --format=tiff --progress -o "$out")
 
-echo "$cmd: $mode 16-bit, ${dpi} dpi -> $out"
+echo "$cmd: $mode 16-bit, ${dpi} dpi${area:+, area $area mm} -> $out"
 printf '%s  scanimage' "$(date '+%F %T')" >> "$dir/scan.log"
 printf ' %q' "${args[@]}" >> "$dir/scan.log"
 echo >> "$dir/scan.log"
@@ -398,7 +469,11 @@ if [[ -n $roll_json ]]; then
           colour:($col == 1), old_label:($old|opt), scans:[]}' > "$roll_json"
     tmpj=$(mktemp)
     jq --arg file "$(basename "$out")" --arg p "$cmd" --arg when "$(date '+%F %T')" --arg m "$mount" \
-        '.scans += [{file:$file, preset:$p, scanned:$when, mount:$m}]' "$roll_json" > "$tmpj"
+        --arg edge "$frame" --arg area "$area" --argjson dpi "$dpi" \
+        '.scans += [{file:$file, preset:$p, scanned:$when, mount:$m}
+                    + (if $edge == "" then {} else
+                       {edge:$edge, dpi:$dpi, area:($area | split(" ") | map(tonumber))} end)]' \
+        "$roll_json" > "$tmpj"
     mv "$tmpj" "$roll_json"
     chmod 644 "$roll_json"
 fi
@@ -418,4 +493,6 @@ if ! filmscan-positive "$out"; then
     exit 0
 fi
 [[ -n $roll_json ]] && { filmscan-meta sync "$dir" --log "proof" || true; }
+# A single neg: estimate its paper grade (B&W).
+[[ -n ${frame:-} && $mode == Gray ]] && { filmscan-positive --grade-only "$out" || true; }
 notify "Scan done ($took)" "$label/$(basename "$out")"

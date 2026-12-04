@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Find a single negative on a bed preview and draw the box to scan.
+
+Usage: filmscan-area PREVIEW.png DPI OUT.png [MARGIN_MM]
+
+Prints the area to scan as "L T W H" in mm (the neg's extent plus MARGIN_MM,
+default 5, clipped to the bed), and writes OUT.png: the preview with that box
+drawn in red, for checking before the scan. Film is anything clearly darker
+than the bare bed; rows and columns with only a few such pixels (dust, specks)
+don't count.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+BED_MM = (203.2, 254.0)   # TPU8x10 film area, w x h
+FILM_FRAC = 0.93          # film reads darker than this fraction of the bed level
+LINE_FRAC = 0.02          # a row/column counts if this share of it is film
+
+
+def vips(*args):
+    subprocess.run(["vips", *map(str, args)], check=True, stderr=subprocess.DEVNULL,
+                   env={**os.environ, "VIPS_WARNING": "0"})
+
+
+def header(path, field):
+    return subprocess.run(["vipsheader", "-f", field, path], check=True, capture_output=True,
+                          text=True, env={**os.environ, "VIPS_WARNING": "0"}).stdout.strip()
+
+
+def main():
+    if len(sys.argv) not in (4, 5):
+        sys.exit(__doc__)
+    src, dpi, out = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+    margin = float(sys.argv[4]) if len(sys.argv) == 5 else 5.0
+    w, h, bands = (int(header(src, f)) for f in ("width", "height", "bands"))
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = os.path.join(tmp, "p.raw")
+        vips("rawsave", src, raw)
+        img = np.fromfile(raw, dtype=np.uint8).reshape(h, w, bands)
+    g = img[..., :3].mean(axis=2) if bands >= 3 else img[..., 0].astype(float)
+    bed = np.percentile(g, 99)
+    film = g < bed * FILM_FRAC
+    rows = np.where(film.mean(axis=1) > LINE_FRAC)[0]
+    cols = np.where(film.mean(axis=0) > LINE_FRAC)[0]
+    if rows.size == 0 or cols.size == 0:
+        sys.exit("filmscan-area: no negative found on the bed")
+    mm = 25.4 / dpi
+    l, r = cols[0] * mm - margin, (cols[-1] + 1) * mm + margin
+    t, b = rows[0] * mm - margin, (rows[-1] + 1) * mm + margin
+    l, t = max(0.0, l), max(0.0, t)
+    r, b = min(BED_MM[0], r), min(BED_MM[1], b)
+    print(f"{l:.1f} {t:.1f} {r - l:.1f} {b - t:.1f}")
+
+    # The preview with the box in red (3 px wide).
+    rgb = np.repeat(g[..., None], 3, axis=2).astype(np.uint8) if bands < 3 else img[..., :3].copy()
+    x0, x1 = int(l / mm), min(w - 1, int(r / mm))
+    y0, y1 = int(t / mm), min(h - 1, int(b / mm))
+    for k in range(3):
+        for y in (y0 + k, y1 - k):
+            rgb[y, x0:x1 + 1] = (255, 0, 0)
+        for x in (x0 + k, x1 - k):
+            rgb[y0:y1 + 1, x] = (255, 0, 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = os.path.join(tmp, "o.raw")
+        np.ascontiguousarray(rgb).tofile(raw)
+        v = os.path.join(tmp, "o.v")
+        vips("rawload", raw, v, w, h, 3)
+        vips("copy", v, out)
+
+
+if __name__ == "__main__":
+    main()

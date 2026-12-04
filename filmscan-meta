@@ -39,6 +39,7 @@ NS_CONFIG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "filmscan.
 ROLL_KEYS = ["id", "camera", "title", "shot", "format", "film", "iso", "ei", "dev",
              "lens", "colour", "old_label"]
 SCAN_KEYS = ["file", "preset", "scanned", "mount"]
+FRAME_SCAN_KEYS = ["edge", "dpi", "area"]   # single-neg frame scans only
 DPI = {"contact-full": 2400, "contact-full-bw": 2400, "contact": 600, "contact-bw": 600}
 
 
@@ -119,7 +120,10 @@ def roll_part(roll):
 
 def scan_part(sc):
     s = {k: sc.get(k) for k in SCAN_KEYS}
-    s["dpi"] = DPI.get(sc.get("preset"))
+    s["dpi"] = sc.get("dpi") or DPI.get(sc.get("preset"))
+    for k in ("edge", "area"):
+        if k in sc:
+            s[k] = sc[k]
     return s
 
 
@@ -262,7 +266,7 @@ def cmd_reindex(d):
     old = json.load(open(rj)) if os.path.exists(rj) else {}
     recs = []
     for name in sorted(os.listdir(d)):
-        if re.fullmatch(r"\d{4}_(scan|check)\d\d\.tif", name):
+        if re.fullmatch(r"\d{4}_((e[0-9a-z]+_)?scan|check)\d\d\.tif", name):
             rec = embedded(os.path.join(d, name))
             if rec is None:
                 die(f"{name} has no embedded record; run 'filmscan-meta sync' first")
@@ -284,6 +288,8 @@ def cmd_reindex(d):
     scans = []
     for r in sorted(recs, key=lambda r: r["scan"]["scanned"] or ""):
         sc = {k: r["scan"][k] for k in SCAN_KEYS}
+        if "edge" in r["scan"]:
+            sc.update({k: r["scan"][k] for k in FRAME_SCAN_KEYS if k in r["scan"]})
         fs = sorted(frames.get(sc["file"], []), key=lambda f: f["number"])
         if fs:
             sc["frames"] = len(fs)
