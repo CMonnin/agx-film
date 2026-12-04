@@ -168,7 +168,11 @@ record of everything above it (roll, scan, frame) as XMP, written by `agx-meta`.
   from the raw). Levels are set once for the whole image: the black point is the film base (65535 if
   the base clips like the empty bed), and the white point is the densest film, ignoring the empty bed
   and opaque holder or tape (< 256). Frames that differ a lot in exposure get poor levels on a
-  full-bed proof; split them for per-frame levels.
+  full-bed proof; split them for per-frame levels. Colour negatives: each channel is measured from
+  its own film base (removing the orange mask), the channels are balanced so the image's median
+  density matches (grey world), and a common white point at the 95th percentile of image density
+  with a gentle curve sets the tones. Good enough to judge pictures, not colour-accurate: use
+  darktable's negadoctor for real colour work.
 - `agx-split`: cuts a full-bed scan into one TIFF per frame (+ a per-frame proof) and writes
   `<scan>_split.jpg` with the boxes drawn in; `--dry-run` writes only that. In a roll folder it reads
   the format from `roll.json`, writes `<id>_frames/<id>-NN.tif`, and records the frame count. Run it

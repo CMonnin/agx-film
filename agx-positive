@@ -16,7 +16,12 @@ into bare bed, and leaves the rebate grey. If the film base itself is clipped
 (reads like the empty bed), the black point is the sensor maximum.
 Tones are converted as density (log of the light through the film), as paper
 and negadoctor do; a linear inversion squeezes the highlights to white.
-Per-channel levels also neutralise the orange mask on colour negatives.
+Colour negatives: each channel's density is measured from its own film base
+(which removes the orange mask), then the channels are balanced so the
+image's median density is the same in all three (grey world), and a common
+white point (COLOUR_WHITE_PCT of the image's density, so fogged leader and the
+brightest highlights clip rather than dull everything) with a gentle curve
+(COLOUR_GAMMA) sets the tones. A proof, not a colour-accurate conversion.
 
 --grade also prints an estimate of the paper grade the image needs, for a
 single B&W frame (not a full bed): the density range between its thinnest
@@ -41,6 +46,9 @@ DMAX_PCT = 0.5       # densest-highlight percentile
 CLIPPED = 64000      # film base at/above this is treated as clipped -> 65535
 OPAQUE = 256         # pixels below this are holder/tape/marker, not image
 PROOF_PX = 6000      # proof JPEG size, long side
+COLOUR_WHITE_PCT = 95   # colour: white point percentile of image density
+COLOUR_GAMMA = 0.85     # colour: tone curve on the normalised density
+COLOUR_SAMPLE = 4       # colour: statistics from every 4th pixel each way
 
 # Paper grade estimate. Ilford Multigrade ISO R ranges (log exposure range the
 # paper turns into white..black), grade 00 written as -1.
@@ -128,6 +136,38 @@ def film_base(film):
     return float(np.percentile(film, BASE_PCT))
 
 
+def colour_positive(img, out):
+    """Colour negative -> positive in out (uint16), as described above."""
+    sm = img[::COLOUR_SAMPLE, ::COLOUR_SAMPLE]
+    bed = (sm >= BED).all(axis=2)
+    bases, dens = [], []
+    for c in range(3):
+        ch = sm[..., c]
+        film = ch[(ch < BED) & (ch >= OPAQUE)]
+        if film.size < ch.size * 0.01:
+            sys.exit(f"agx-positive: band {c}: almost no film found")
+        base = film_base(film)
+        bases.append(65535 if base >= CLIPPED else base)
+        dens.append(np.log10(bases[c] / np.maximum(ch.astype(np.float32), 1)))
+    d = np.stack(dens, axis=2)
+    image = ~bed & (d.min(axis=2) > 0.05)          # denser than the film base
+    if image.sum() < 100:
+        sys.exit("agx-positive: no image found")
+    med = [float(np.median(d[..., c][image])) for c in range(3)]
+    white = float(np.percentile((d / med).mean(axis=2)[image], COLOUR_WHITE_PCT))
+    print(f"colour: bases {[round(b) for b in bases]}, balance {[round(m, 3) for m in med]}, "
+          f"white {white:.2f}")
+    full_bed = (img >= BED).all(axis=2)
+    step = 512
+    for c in range(3):
+        k = 1 / (med[c] * white)
+        for y in range(0, img.shape[0], step):
+            ch = img[y:y + step, :, c].astype(np.float32)
+            v = np.clip(np.log10(bases[c] / np.maximum(ch, 1)) * k, 0, 1) ** COLOUR_GAMMA
+            v[full_bed[y:y + step]] = 0
+            out[y:y + step, :, c] = (v * 65535).astype(np.uint16)
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flip = "--flip" in sys.argv
@@ -159,7 +199,9 @@ def main():
                 return
 
         out = np.empty_like(img)
-        for b in range(bands):
+        if bands == 3:
+            colour_positive(img, out)
+        for b in (range(bands) if bands != 3 else []):
             ch = img[..., b]
             film = ch[(ch < BED) & (ch >= OPAQUE)]
             if film.size < ch.size * 0.01:
