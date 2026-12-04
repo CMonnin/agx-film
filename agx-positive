@@ -48,7 +48,8 @@ OPAQUE = 256         # pixels below this are holder/tape/marker, not image
 PROOF_PX = 6000      # proof JPEG size, long side
 COLOUR_WHITE_PCT = 95   # colour: white point percentile of image density
 COLOUR_GAMMA = 0.85     # colour: tone curve on the normalised density
-COLOUR_SAMPLE = 4       # colour: statistics from every 4th pixel each way
+SAMPLE = 4           # levels are measured on every 4th pixel each way
+STEP = 512           # rows converted at a time, to keep memory near the image size
 
 # Paper grade estimate. Ilford Multigrade ISO R ranges (log exposure range the
 # paper turns into white..black), grade 00 written as -1.
@@ -138,7 +139,7 @@ def film_base(film):
 
 def colour_positive(img, out):
     """Colour negative -> positive in out (uint16), as described above."""
-    sm = img[::COLOUR_SAMPLE, ::COLOUR_SAMPLE]
+    sm = img[::SAMPLE, ::SAMPLE]
     bed = (sm >= BED).all(axis=2)
     bases, dens = [], []
     for c in range(3):
@@ -157,15 +158,15 @@ def colour_positive(img, out):
     white = float(np.percentile((d / med).mean(axis=2)[image], COLOUR_WHITE_PCT))
     print(f"colour: bases {[round(b) for b in bases]}, balance {[round(m, 3) for m in med]}, "
           f"white {white:.2f}")
-    full_bed = (img >= BED).all(axis=2)
-    step = 512
-    for c in range(3):
-        k = 1 / (med[c] * white)
-        for y in range(0, img.shape[0], step):
-            ch = img[y:y + step, :, c].astype(np.float32)
-            v = np.clip(np.log10(bases[c] / np.maximum(ch, 1)) * k, 0, 1) ** COLOUR_GAMMA
-            v[full_bed[y:y + step]] = 0
-            out[y:y + step, :, c] = (v * 65535).astype(np.uint16)
+    for y in range(0, img.shape[0], STEP):
+        rows = img[y:y + STEP]
+        full_bed = (rows >= BED).all(axis=2)
+        for c in range(3):
+            k = 1 / (med[c] * white)
+            v = np.clip(np.log10(bases[c] / np.maximum(rows[..., c].astype(np.float32), 1)) * k,
+                        0, 1) ** COLOUR_GAMMA
+            v[full_bed] = 0
+            out[y:y + STEP, :, c] = (v * 65535).astype(np.uint16)
 
 
 def main():
@@ -188,7 +189,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         raw = os.path.join(tmp, "in.raw")
         vips("rawsave", src, raw)
-        img = np.fromfile(raw, dtype=np.uint16).reshape(h, w, bands)
+        img = np.memmap(raw, dtype=np.uint16, mode="r", shape=(h, w, bands))
 
         if want_grade:
             est = grade_estimate(img[..., 0]) if bands == 1 else None
@@ -205,21 +206,21 @@ def main():
         if bands == 3:
             colour_positive(img, out)
         for b in (range(bands) if bands != 3 else []):
-            ch = img[..., b]
-            film = ch[(ch < BED) & (ch >= OPAQUE)]
-            if film.size < ch.size * 0.01:
+            sm = img[::SAMPLE, ::SAMPLE, b]
+            film = sm[(sm < BED) & (sm >= OPAQUE)]
+            if film.size < sm.size * 0.01:
                 sys.exit(f"agx-positive: band {b}: almost no film found")
             base = film_base(film)
             if base >= CLIPPED:
                 base = 65535
             dmax = np.percentile(film, DMAX_PCT)
             # Density above the film base, scaled so the densest highlights are white.
-            d = np.log10(base / np.maximum(ch.astype(np.float32), 1))
-            scaled = d / max(np.log10(base / max(dmax, 1)), 1e-3)
-            out[..., b] = (np.clip(scaled, 0, 1) * 65535).astype(np.uint16)
-            opaque = (ch < OPAQUE).mean() * 100
+            k = 1 / max(np.log10(base / max(dmax, 1)), 1e-3)
+            for y in range(0, h, STEP):
+                d = np.log10(base / np.maximum(img[y:y + STEP, :, b].astype(np.float32), 1))
+                out[y:y + STEP, :, b] = (np.clip(d * k, 0, 1) * 65535).astype(np.uint16)
             print(f"band {b}: base={base:.0f} dmax={dmax:.0f} (ignored: "
-                  f"{(ch >= BED).mean() * 100:.1f}% bed, {opaque:.1f}% opaque)")
+                  f"{(sm >= BED).mean() * 100:.1f}% bed, {(sm < OPAQUE).mean() * 100:.1f}% opaque)")
         if flip:
             out = out[:, ::-1]
 
