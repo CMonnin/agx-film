@@ -43,8 +43,11 @@ Optional: copy `config.example` to `~/.config/agx/config` and edit it. It sets:
   `--source TPU8x10 --film-type "Positive Film"`, is for the `epson2` backend. For other scanners
   look up the equivalents with `scanimage -d DEVICE --help`.
 - `LENS`, `CAMERA_35`: a default lens per camera, and a default camera for 35mm rolls.
-- `FILMS`: the film list, stock -> box ISO, e.g. `FILMS=([hp5]=400 [kentmere400]=400)`. `--film`
-  only takes films on it; `agx roll --new-film delta3200=3200` adds one. `agx films` lists it.
+- `FILMS`: your own films, stock -> box ISO, e.g. `FILMS[myfilm]=200`. agx ships a standard list
+  (the `films` file: Ilford, Kentmere, Kodak, Fujifilm, Foma, Rollei, CineStill, Lomography) with
+  each stock's box ISO from its datasheet; yours are added to it, and win if a name is in both.
+  `--film` only takes listed films; `agx roll --new-film name=iso` adds one to your config.
+  `agx films` lists them all.
 
 The environment variables `AGX_DIR` and `AGX_SCANNER` override the config.
 

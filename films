@@ -1,0 +1,61 @@
+# Standard film list: name, box ISO (the maker's rated speed, not a shooting EI),
+# description. 'agx roll --film NAME' takes these; add your own in
+# ~/.config/agx/config as FILMS[name]=iso (or with 'agx roll --new-film name=iso').
+# Names: lowercase letters, digits and -. Negative films only.
+
+# Ilford / Harman
+panf50          50    Ilford Pan F Plus 50
+fp4             125   Ilford FP4 Plus
+hp5             400   Ilford HP5 Plus
+delta100        100   Ilford Delta 100
+delta400        400   Ilford Delta 400
+delta3200       1000  Ilford Delta 3200 (ISO 1000; sold for EI 3200)
+sfx200          200   Ilford SFX 200
+ortho80         80    Ilford Ortho Plus
+xp2             400   Ilford XP2 Super (chromogenic B&W, C-41)
+kentmere100     100   Kentmere Pan 100
+kentmere400     400   Kentmere Pan 400
+phoenix200      200   Harman Phoenix 200 (colour)
+
+# Kodak
+trix400         400   Kodak Tri-X 400 (edge code 400TX)
+tmax100         100   Kodak T-Max 100
+tmax400         400   Kodak T-Max 400
+tmax3200        800   Kodak T-Max P3200 (ISO 800; sold for EI 3200)
+bwxx            250   Kodak Eastman Double-X 5222
+portra160       160   Kodak Portra 160
+portra400       400   Kodak Portra 400
+portra800       800   Kodak Portra 800
+ektar100        100   Kodak Ektar 100
+gold200         200   Kodak Gold 200 (edge code GB 200)
+ultramax400     400   Kodak UltraMax 400 (edge code GC 400; earlier sold as Gold/Max 400)
+colorplus200    200   Kodak ColorPlus 200
+
+# Fujifilm
+acros100        100   Fujifilm Neopan Acros 100 / Acros II
+neopan400       400   Fujifilm Neopan 400 (discontinued)
+c200            200   Fujicolor C200
+superia400      400   Fujicolor Superia X-TRA 400
+pro400h         400   Fujicolor Pro 400H (discontinued)
+
+# Foma
+fomapan100      100   Fomapan 100 Classic
+fomapan200      200   Fomapan 200 Creative
+fomapan400      400   Fomapan 400 Action
+
+# Rollei
+rpx25           25    Rollei RPX 25
+rpx100          100   Rollei RPX 100
+rpx400          400   Rollei RPX 400
+retro80s        80    Rollei Retro 80S
+retro400s       400   Rollei Retro 400S
+
+# CineStill
+cinestill50d    50    CineStill 50D
+cinestill400d   400   CineStill 400D
+cinestill800t   800   CineStill 800T
+
+# Lomography
+lomo-cn100      100   Lomography Color Negative 100
+lomo-cn400      400   Lomography Color Negative 400
+lomo-cn800      800   Lomography Color Negative 800

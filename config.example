@@ -19,9 +19,9 @@
 # Default lens per camera, used when 'agx roll' gets no --lens.
 #LENS=([rb67]=65mm [om-2]=50mm)
 
-# Film list: stock -> box ISO. --film only takes films listed here;
-# 'agx roll --new-film name=iso' appends one to this file.
-#FILMS=([hp5]=400 [kentmere400]=400 [kodak-400tx]=400)
+# Films not in the standard list shipped with agx ('agx films' shows it):
+# stock -> box ISO. 'agx roll --new-film name=iso' appends one here.
+#FILMS[myfilm]=200
 
 # dpi for single-neg frame scans (agx roll --frame).
 #FRAME_DPI=3200
